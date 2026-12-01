@@ -625,7 +625,12 @@ impl Assigned {
 }
 /// Record the recovery address and issue an administrator link. Call with the
 /// mailbox lock held.
-fn assign_recovery(i: &Integration, email: &str, personal: &str) -> Result<Assigned, AppError> {
+fn assign_recovery(
+    i: &Integration,
+    email: &str,
+    personal: &str,
+    welcome: bool,
+) -> Result<Assigned, AppError> {
     // This mapping is an explicit assertion by an authenticated administrator.
     let previous = i.storage.recovery(email)?;
     let changed = previous.as_deref() != Some(personal);
@@ -633,7 +638,11 @@ fn assign_recovery(i: &Integration, email: &str, personal: &str) -> Result<Assig
         i.storage.set_recovery(email, personal)?;
     }
     Ok(Assigned {
-        token: i.storage.issue(email, personal, "reset", Origin::Admin)?,
+        token: if welcome {
+            i.storage.issue_welcome(email, personal)?
+        } else {
+            i.storage.issue(email, personal, "reset", Origin::Admin)?
+        },
         changed_from: changed.then_some(previous),
     })
 }
@@ -679,7 +688,7 @@ async fn create_mailbox_inner(
         // drafts, identities or search index.
         wipe_local_data(&app.data_dir, [email.as_str(), body.email.trim()]).await;
         i.client.create_mailbox(&email).await?;
-        assign_recovery(i, &email, &personal)?
+        assign_recovery(i, &email, &personal, true)?
     };
     // A leftover address from a former mailbox is told it no longer applies.
     if let Some(Some(old)) = &assigned.changed_from {
@@ -717,7 +726,7 @@ async fn admin_recovery_inner(
     let assigned = {
         let _lock = i.lock(&email).await;
         i.client.mailbox(&email).await?;
-        assign_recovery(i, &email, &personal)?
+        assign_recovery(i, &email, &personal, false)?
     };
     if let Some(old) = &assigned.changed_from {
         audit_event(&s.email, "recovery.change", &email, "success");

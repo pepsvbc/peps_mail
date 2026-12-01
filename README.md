@@ -69,7 +69,7 @@ This separate module is disabled by default. The standard mail client works with
 3. Set `FRANKLYMAIL_ADMIN_EMAILS` to the few people trusted with user administration. This is deliberately separate from `ADMIN_EMAILS`: a FranklyMail admin can set any mailbox's recovery address and forwarding, which amounts to being able to take it over. Admins cannot change another FranklyMail admin's mailbox, every admin action is written to the log under the `audit` target, and mailbox owners (and the previous recovery address) are emailed when recovery or forwarding changes.
 4. Sign in with an address listed in `FRANKLYMAIL_ADMIN_EMAILS` and open **Users** in the left bar (also linked from **Settings → Users**).
 
-Admins can create a mailbox and register its owner’s personal email. The owner receives a one-time link to choose a password; links expire after **15 minutes**. Verify the personal address before entering it, since it grants password-reset access. Existing mailboxes can also receive reset links.
+Admins can create a mailbox and register its owner’s personal email. The owner receives a one-time welcome link to choose a password, valid for **24 hours**. Password-reset links for existing mailboxes expire after **15 minutes**. Verify the personal address before entering it, since it grants password-reset access. Existing mailboxes can also receive reset links.
 
 Admins can delete a user from **Users → Manage user → Delete user**, after typing the address to confirm. FranklyMail takes the address out of service and retains its mail.
 

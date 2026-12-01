@@ -34,7 +34,7 @@ export const userMessages: Record<string, string> = {
   "Enter a valid mailbox name before @, without spaces.": "Saisissez un nom de boîte mail valide avant @, sans espaces.",
   "Personal email": "Adresse e-mail personnelle",
   "The welcome email and future password links go to this address. Make sure it belongs to the user.": "Le message de bienvenue et les futurs liens de mot de passe seront envoyés à cette adresse. Vérifiez qu’elle appartient à l’utilisateur.",
-  "The user chooses their own password through a link valid for 15 minutes.": "L’utilisateur choisit son mot de passe grâce à un lien valable 15 minutes.",
+  "The user chooses their own password through a link valid for 24 hours.": "L’utilisateur choisit son mot de passe grâce à un lien valable 24 heures.",
   "Creating...": "Création…",
   "Create user and send invitation": "Créer l’utilisateur et envoyer l’invitation",
   "Manage mailboxes, password recovery and forwarding.": "Gérez les boîtes mail, la récupération des mots de passe et les transferts.",

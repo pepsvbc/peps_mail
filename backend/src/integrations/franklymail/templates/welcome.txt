@@ -1,7 +1,7 @@
 Welcome!
 
 Your new mailbox is {{mailbox}}.
-Choose your own password using this one-time link within 15 minutes:
+Choose your own password using this one-time link within 24 hours:
 
 {{link}}
 

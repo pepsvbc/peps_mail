@@ -163,6 +163,7 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
     assert_eq!(message.from, "noreply@example.com");
     assert_eq!(message.to, vec!["person@personal.org"]);
     assert!(message.text_body.contains("new@example.com"));
+    assert!(message.text_body.contains("24 hours"));
     assert!(!message.text_body.contains("upstream-password"));
     let initial = provisioned.lock().unwrap()[0]["password"]
         .as_str()
@@ -181,6 +182,7 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
         .as_ref()
         .expect("welcome HTML alternative");
     assert!(html.contains("Choose my password"));
+    assert!(html.contains("24 hours"));
     assert_eq!(html.matches(link).count(), 3);
     assert!(!html.contains(&initial));
     send_link(
@@ -195,6 +197,7 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
     .await
     .unwrap();
     let reset_message = smtp.messages.last_sent().unwrap();
+    assert!(reset_message.text_body.contains("15 minutes"));
     assert!(
         reset_message
             .text_body
@@ -217,6 +220,19 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
         3
     );
     let token = link.split_once("#token=").unwrap().1.to_string();
+    // The actual invitation issued by mailbox creation must still work an hour later.
+    let conn = rusqlite::Connection::open(temp.path().join("integrations/franklymail.sqlite"))
+        .unwrap();
+    let ttl: i64 = conn
+        .query_row(
+            "SELECT expires - issued FROM tokens WHERE email='new@example.com'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(ttl, 24 * 60 * 60);
+    conn.execute("UPDATE tokens SET expires = expires - 3600", [])
+        .unwrap();
     let store = Arc::new(SessionStore::new(std::time::Duration::from_secs(3600)));
     let browser = store.create_browser();
     let (_, account) = store.add_account_to_browser(

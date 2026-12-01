@@ -29,8 +29,10 @@ impl Origin {
         }
     }
 }
-/// Links stay valid for 15 minutes.
-const TOKEN_TTL_SECS: i64 = 900;
+/// Requested password resets stay valid for 15 minutes.
+const RESET_TOKEN_TTL_SECS: i64 = 15 * 60;
+/// New users may not read their welcome invitation immediately.
+const WELCOME_TOKEN_TTL_SECS: i64 = 24 * 60 * 60;
 /// A new link never revokes a still-valid one; only the oldest beyond this many
 /// per mailbox, purpose and origin is evicted.
 const MAX_LIVE_TOKENS: i64 = 3;
@@ -188,6 +190,32 @@ impl Storage {
         purpose: &str,
         origin: Origin,
     ) -> Result<Option<String>, AppError> {
+        self.issue_with_ttl(email, destination, purpose, origin, RESET_TOKEN_TTL_SECS)
+    }
+
+    /// Welcome invitations use the same one-time password flow with a longer lifetime.
+    pub fn issue_welcome(
+        &self,
+        email: &str,
+        destination: &str,
+    ) -> Result<Option<String>, AppError> {
+        self.issue_with_ttl(
+            email,
+            destination,
+            "reset",
+            Origin::Admin,
+            WELCOME_TOKEN_TTL_SECS,
+        )
+    }
+
+    fn issue_with_ttl(
+        &self,
+        email: &str,
+        destination: &str,
+        purpose: &str,
+        origin: Origin,
+        ttl_secs: i64,
+    ) -> Result<Option<String>, AppError> {
         let mut conn = self.open()?;
         let tx = conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -244,7 +272,7 @@ impl Storage {
                 destination,
                 purpose,
                 origin.as_str(),
-                now + TOKEN_TTL_SECS,
+                now + ttl_secs,
                 now
             ],
         )
@@ -304,6 +332,56 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn welcome_links_last_a_day_while_resets_expire_after_fifteen_minutes() {
+        for elapsed in [16 * 60, 24 * 60 * 60] {
+            let temp = tempfile::tempdir().unwrap();
+            let store = Storage::new(temp.path().to_str().unwrap()).unwrap();
+            let welcome = store
+                .issue_welcome("new@example.com", "personal@example.org")
+                .unwrap()
+                .unwrap();
+            let admin_reset = store
+                .issue(
+                    "existing@example.com",
+                    "personal@example.org",
+                    "reset",
+                    Origin::Admin,
+                )
+                .unwrap()
+                .unwrap();
+            let public_reset = store
+                .issue(
+                    "existing@example.com",
+                    "personal@example.org",
+                    "reset",
+                    Origin::Public,
+                )
+                .unwrap()
+                .unwrap();
+            let conn = store.open().unwrap();
+            let ttl: i64 = conn
+                .query_row(
+                    "SELECT expires - issued FROM tokens WHERE email='new@example.com'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(ttl, 24 * 60 * 60);
+            // Age stored links without waiting or relying on wall-clock timing.
+            conn.execute("UPDATE tokens SET expires = expires - ?1", [elapsed])
+                .unwrap();
+            assert_eq!(
+                store.consume(&welcome, "reset").is_ok(),
+                elapsed < 24 * 60 * 60
+            );
+            assert!(store.consume(&welcome, "reset").is_err());
+            assert!(store.consume(&admin_reset, "reset").is_err());
+            assert!(store.consume(&public_reset, "reset").is_err());
+        }
+    }
+
     #[test]
     fn trusted_recovery_change_revokes_tokens_and_expired_links_fail() {
         let temp = tempfile::tempdir().unwrap();

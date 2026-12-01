@@ -72,7 +72,7 @@ function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; add
         <Input id="frankly-new-personal" type="email" autoComplete="off" required value={personal} disabled={create.isPending} onChange={(e) => setPersonal(e.target.value)} />
         <p className="text-xs text-muted-foreground">{t("The welcome email and future password links go to this address. Make sure it belongs to the user.")}</p>
       </div>
-      <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">{t("The user chooses their own password through a link valid for 15 minutes.")}</p>
+      <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">{t("The user chooses their own password through a link valid for 24 hours.")}</p>
       {create.error && <p role="alert" className="text-sm text-destructive">{create.error.message}</p>}
       <div className="flex flex-col-reverse justify-end gap-2 border-t border-border pt-4 sm:flex-row">
         <Button className="w-full sm:w-auto" type="button" variant="outline" onClick={onClose} disabled={create.isPending}>{t("Cancel")}</Button>
