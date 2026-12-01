@@ -79,7 +79,7 @@ pub struct AppConfig {
     #[serde(default)]
     pub login_default_domain: Option<String>,
 
-    /// Optional affiliation appended to generated sender names, e.g. `User | PEPS VBC`.
+    /// Optional affiliation appended to generated sender names, e.g. `User - PEPS VBC`.
     #[serde(default)]
     pub affiliation: Option<String>,
 

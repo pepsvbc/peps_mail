@@ -1,6 +1,9 @@
+Mail · PEPS VBC
+
+{{title}}
+
 {{message}}
 
-Mailbox: {{mailbox}}
+Adresse concernée : {{mailbox}}
 
-If you expected this change, no action is needed. If you did not, contact
-your administrator straight away.
+Vous reconnaissez cette modification ? Aucune action n’est nécessaire. Sinon, contactez immédiatement votre administrateur.

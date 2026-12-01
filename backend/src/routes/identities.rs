@@ -44,7 +44,7 @@ pub(crate) fn default_display_name(config: &AppConfig, email: &str) -> String {
         None => String::new(),
     };
     let name = match config.affiliation.as_deref().map(str::trim) {
-        Some(affiliation) if !affiliation.is_empty() => format!("{name} | {affiliation}"),
+        Some(affiliation) if !affiliation.is_empty() => format!("{name} - {affiliation}"),
         _ => name,
     };
     name.chars()
@@ -185,11 +185,11 @@ mod tests {
         config.affiliation = Some("  PEPS VBC  ".into());
         assert_eq!(
             default_display_name(&config, "user@example.com"),
-            "User | PEPS VBC"
+            "User - PEPS VBC"
         );
         assert_eq!(
             default_display_name(&config, "élise@example.com"),
-            "Élise | PEPS VBC"
+            "Élise - PEPS VBC"
         );
         config.affiliation = Some("  ".into());
         assert_eq!(default_display_name(&config, "user@example.com"), "User");

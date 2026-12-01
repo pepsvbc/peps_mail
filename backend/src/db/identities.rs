@@ -246,9 +246,9 @@ mod tests {
     fn login_initializes_names_without_overwriting_user_settings() {
         let conn = open_test_db();
         let email = "user@example.com";
-        initialize_login_identity(&conn, email, "User | PEPS VBC").unwrap();
+        initialize_login_identity(&conn, email, "User - PEPS VBC").unwrap();
         let identity = get_default_identity(&conn).unwrap().unwrap();
-        assert_eq!(identity.display_name, "User | PEPS VBC");
+        assert_eq!(identity.display_name, "User - PEPS VBC");
 
         // Existing blank names receive the default without changing other fields.
         update_identity(
@@ -262,9 +262,9 @@ mod tests {
             },
         )
         .unwrap();
-        initialize_login_identity(&conn, "USER@EXAMPLE.COM", "User | PEPS VBC").unwrap();
+        initialize_login_identity(&conn, "USER@EXAMPLE.COM", "User - PEPS VBC").unwrap();
         let identity = get_identity(&conn, identity.id).unwrap().unwrap();
-        assert_eq!(identity.display_name, "User | PEPS VBC");
+        assert_eq!(identity.display_name, "User - PEPS VBC");
         assert_eq!(identity.signature_html, "<p>Thanks</p>");
         assert!(identity.is_default);
 
@@ -279,7 +279,7 @@ mod tests {
             },
         )
         .unwrap();
-        initialize_login_identity(&conn, email, "User | New affiliation").unwrap();
+        initialize_login_identity(&conn, email, "User - New affiliation").unwrap();
         assert_eq!(
             get_identity(&conn, identity.id).unwrap().unwrap().display_name,
             "Élise Martin"

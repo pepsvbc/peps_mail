@@ -6,6 +6,7 @@ import { ProviderRecoveryLink } from "../../ProviderRecoveryLink";
 import { RecoveryPage } from "../RecoveryPage";
 import { AdminPage } from "../AdminPage";
 import { apiGet, apiPost } from "@/lib/api";
+import { useLanguageStore } from "@/lib/i18n";
 import { useUiStore } from "@/stores/useUiStore";
 import { useAuthStore } from "@/stores/useAuthStore";
 
@@ -16,9 +17,10 @@ function mount(ui: React.ReactNode) {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  useLanguageStore.setState({ language: "en" });
   window.history.replaceState(null,"","/");
   useAuthStore.setState({ activeAccountId:"member",accounts:[{ id:"member",email:"member@example.com",imapHost:"imap.example.com",smtpHost:"smtp.example.com",isAdmin:false }] });
-  vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account") ? { change_password:true } : { franklymail:true,franklymail_recovery:true });
+  vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account/settings") ? {forwarding:{enabled:false,address:"",keep_copy:true},revision:"revision",recovery_email:null} : path.endsWith("/account") ? { change_password:true } : { franklymail:true,franklymail_recovery:true });
   vi.mocked(apiPost).mockResolvedValue({ ok:true });
 });
 afterEach(cleanup);
@@ -28,17 +30,17 @@ describe("optional provider access", () => {
     mount(<><ProviderSettings /><AdminPage /></>);
     await screen.findByText("Administrator access is required.");
     expect(screen.queryByRole("button", { name: /Manage users/ })).toBeNull();
-    expect(vi.mocked(apiGet).mock.calls.every(([path]) => ["/integrations/capabilities", "/integrations/franklymail/account"].includes(path))).toBe(true);
+    expect(vi.mocked(apiGet).mock.calls.every(([path]) => ["/integrations/capabilities", "/integrations/franklymail/account", "/integrations/franklymail/account/settings"].includes(path))).toBe(true);
   });
   it("shows administration to FranklyMail admins only when enabled", async () => {
-    vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account") ? { change_password:true,admin:true } : { franklymail:true,franklymail_recovery:true });
+    vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account/settings") ? {forwarding:{enabled:false,address:"",keep_copy:true},revision:"revision",recovery_email:null} : path.endsWith("/account") ? { change_password:true,admin:true } : { franklymail:true,franklymail_recovery:true });
     mount(<ProviderSettings />);
     fireEvent.click(await screen.findByRole("button", { name: /Manage users/ }));
     expect(useUiStore.getState().viewMode).toBe("users");
   });
   it("does not treat distribution-list admins as FranklyMail admins", async () => {
     useAuthStore.setState({ accounts:useAuthStore.getState().accounts.map((a) => ({ ...a,isAdmin:true })) });
-    vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account") ? { change_password:true,admin:false } : { franklymail:true,franklymail_recovery:true });
+    vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account/settings") ? {forwarding:{enabled:false,address:"",keep_copy:true},revision:"revision",recovery_email:null} : path.endsWith("/account") ? { change_password:true,admin:false } : { franklymail:true,franklymail_recovery:true });
     mount(<><ProviderSettings /><AdminPage /></>);
     await screen.findByText("Administrator access is required.");
     expect(screen.queryByRole("button", { name: /Manage users/ })).toBeNull();
@@ -73,7 +75,7 @@ describe("password setup and recovery", () => {
     fireEvent.change(await screen.findByLabelText("Mailbox address"),{target:{value:"member@example.com"}});
     fireEvent.click(screen.getByRole("button",{name:"Send password link"}));
     await screen.findByRole("status");
-    expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/recovery/request",{email:"member@example.com"});
+    expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/recovery/request",{email:"member@example.com",language:"en"});
   });
 });
 
@@ -107,7 +109,7 @@ describe("settings password change", () => {
     expect(useAuthStore.getState().activeAccountId).toBe("member");
   });
   it("hides password changes for an ineligible account", async () => {
-    vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account") ? { change_password:false } : { franklymail:true,franklymail_recovery:true });
+    vi.mocked(apiGet).mockImplementation(async (path) => path.endsWith("/account/settings") ? {forwarding:{enabled:false,address:"",keep_copy:true},revision:"revision",recovery_email:null} : path.endsWith("/account") ? { change_password:false } : { franklymail:true,franklymail_recovery:true });
     mount(<ProviderSettings />);
     await waitFor(() => expect(apiGet).toHaveBeenCalledWith("/integrations/franklymail/account",{accountId:"member"}));
     expect(screen.queryByLabelText("Current password")).toBeNull();

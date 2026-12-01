@@ -286,7 +286,7 @@ function AccessEditor({
   onInputChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
-  const { data: users } = useListUsers();
+  const { data: users, isPending, isError } = useListUsers();
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [focused, setFocused] = useState(false);
@@ -322,6 +322,9 @@ function AccessEditor({
         <p className="mt-0.5 text-xs text-muted-foreground">
           {t("Add people to share the list with them. Without anyone, only you can see it.")}
         </p>
+        {focused && (isPending || isError) && <p role="status" className="mt-1 text-xs text-muted-foreground">
+          {t(isError ? "Suggestions are unavailable. You can still type a club email address." : "Loading club accounts…")}
+        </p>}
       </div>
 
       {access.length > 0 && (
@@ -357,7 +360,7 @@ function AccessEditor({
             id={inputId}
             value={input}
             autoComplete="off"
-            placeholder={t("Search people or type an email address")}
+            placeholder={t("Search club accounts or type an email address")}
             aria-invalid={error ? true : undefined}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}

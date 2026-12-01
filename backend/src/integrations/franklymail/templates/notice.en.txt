@@ -1,0 +1,9 @@
+Mail · PEPS VBC
+
+{{title}}
+
+{{message}}
+
+Mailbox address : {{mailbox}}
+
+Expected this change? No action is needed. Otherwise, contact your administrator straight away.

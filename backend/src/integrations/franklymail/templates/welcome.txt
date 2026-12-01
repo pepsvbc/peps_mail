@@ -1,12 +1,16 @@
-Welcome!
+Mail · PEPS VBC
 
-Your new mailbox is {{mailbox}}.
-Choose your own password using this one-time link within 24 hours:
+Bienvenue dans votre messagerie
 
+Votre boîte mail est prête. Créez votre mot de passe pour commencer à envoyer et recevoir vos messages.
+
+Votre adresse : {{mailbox}}
+
+Choisir mon mot de passe :
 {{link}}
 
-No password is included in this email. Once you have set your password,
-you can sign in to webmail or your preferred IMAP/SMTP client.
+Lien à usage unique · Valable 24 heures
 
-If the link has expired, request a new password link on the sign-in page
-or contact your administrator. Never share this link.
+Aucun mot de passe n’est envoyé par e-mail. Choisissez-le vous-même et gardez ce lien confidentiel.
+
+Lien expiré ? Demandez-en un nouveau sur la page de connexion ou contactez votre administrateur. Si vous n’attendiez pas cet e-mail, contactez votre administrateur.

@@ -39,6 +39,7 @@ function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; add
   const [name, setName] = useState("");
   const [domain, setDomain] = useState(domains[0] ?? "");
   const [personal, setPersonal] = useState("");
+  const [forwardToPersonal, setForwardToPersonal] = useState(false);
   const localPart = name.trim().toLowerCase();
   const email = `${localPart}@${domain}`;
   const validName = localPart.length > 0 && localPart.length <= 64 && email.length <= 254
@@ -50,7 +51,7 @@ function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; add
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!canCreate) return;
-    create.mutate({ email, personal_email: personal.trim() }, { onSuccess: onClose });
+    create.mutate({ email, personal_email: personal.trim(), forward_to_personal: forwardToPersonal }, { onSuccess: onClose });
   }
   return <UserDialog title={t("Add user")} description={t("Create a mailbox and invite its owner to choose a password.")} onClose={onClose} busy={create.isPending}>
     <form onSubmit={submit} className="space-y-5">
@@ -72,6 +73,12 @@ function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; add
         <Input id="frankly-new-personal" type="email" autoComplete="off" required value={personal} disabled={create.isPending} onChange={(e) => setPersonal(e.target.value)} />
         <p className="text-xs text-muted-foreground">{t("The welcome email and future password links go to this address. Make sure it belongs to the user.")}</p>
       </div>
+      <label className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm">
+        <input type="checkbox" className="mt-1" checked={forwardToPersonal} disabled={create.isPending} onChange={(e) => setForwardToPersonal(e.target.checked)} />
+        <span><span className="block font-medium">{t("Forward incoming mail to the personal email")}</span>
+          <span className="mt-1 block text-muted-foreground">{t("Keep a copy in the club mailbox. The user can turn forwarding off after signing in.")}</span>
+        </span>
+      </label>
       <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">{t("The user chooses their own password through a link valid for 24 hours.")}</p>
       {create.error && <p role="alert" className="text-sm text-destructive">{create.error.message}</p>}
       <div className="flex flex-col-reverse justify-end gap-2 border-t border-border pt-4 sm:flex-row">

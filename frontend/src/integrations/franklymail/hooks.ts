@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost, apiPut } from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
-import { translate } from "@/lib/i18n";
+import { getLanguage, translate } from "@/lib/i18n";
 import { toast } from "sonner";
 
 export const ROOT = "/integrations/franklymail";
@@ -30,7 +30,7 @@ export function useProviderAccount() {
   const capabilities = useProviderCapabilities();
   return useQuery({
     queryKey: ["franklymail", account, "account"],
-    queryFn: () => apiGet<{ change_password: boolean; admin?: boolean }>(`${ROOT}/account`, { accountId: account! }),
+    queryFn: () => apiGet<{ change_password: boolean; admin?: boolean; onboarding_pending?: boolean }>(`${ROOT}/account`, { accountId: account! }),
     enabled: !!account && capabilities.data?.franklymail === true,
     retry: false,
   });
@@ -54,11 +54,25 @@ export function useMailboxSettings(email: string) {
 export function useFranklyMutation(path: string, method: "POST" | "PUT" = "POST") {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (body: Record<string, unknown>) => method === "PUT" ? apiPut(`${ROOT}${path}`, body) : apiPost(`${ROOT}${path}`, body),
+    mutationFn: (body: Record<string, unknown>) => {
+      const localized = { ...body, language: getLanguage() };
+      return method === "PUT" ? apiPut<{ forwarding_configured?: boolean }>(`${ROOT}${path}`, localized) : apiPost<{ forwarding_configured?: boolean }>(`${ROOT}${path}`, localized);
+    },
     // Refetching may remount the mailbox editor; keep the outcome visible.
-    onSuccess: () => toast.success(translate(path === "/forwarding" ? "Forwarding saved on FranklyMail" : path === "/mailboxes" ? "Mailbox created and welcome email sent" : "Password link sent")),
+    onSuccess: (result) => {
+      if (result.forwarding_configured === false) {
+        toast.warning(translate("Mailbox created and invitation sent, but forwarding could not be confirmed. Open Manage user to check it."), { duration: 12_000 });
+      } else {
+        toast.success(translate(path === "/forwarding" ? "Forwarding saved on FranklyMail" : path === "/mailboxes" ? "Mailbox created and welcome email sent" : "Password link sent"));
+      }
+    },
     onError: (error) => toast.error(error.message),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["franklymail"] }),
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["franklymail"] }),
+        queryClient.invalidateQueries({ queryKey: ["lists", "users"] }),
+      ]);
+    },
   });
 }
 
@@ -78,6 +92,11 @@ export function useDeleteMailbox() {
       }
       toast.success(translate("User deleted. FranklyMail has kept the mailbox’s mail."));
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ["franklymail"] }),
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["franklymail"] }),
+        queryClient.invalidateQueries({ queryKey: ["lists", "users"] }),
+      ]);
+    },
   });
 }

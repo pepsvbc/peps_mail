@@ -66,6 +66,32 @@ async fn disabled_integration_has_no_private_routes_or_storage() {
 }
 
 #[tokio::test]
+async fn own_forwarding_and_onboarding_require_authentication_and_csrf() {
+    let temp = TempDir::new().unwrap();
+    let store = test_store();
+    let (browser, account, token) = setup_test_account(&store, "member@example.com");
+    let router = app(&temp, true, store);
+    for (method, path) in [("GET", "/account/settings"), ("PUT", "/account/forwarding"), ("POST", "/account/onboarding")] {
+        let response = router.clone().oneshot(Request::builder().method(method)
+            .uri(format!("/api/integrations/franklymail{path}"))
+            .header("content-type", "application/json")
+            .header("x-requested-with", "XMLHttpRequest")
+            .body(Body::from("{}")).unwrap()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        if method != "GET" {
+            let mut request = Request::builder().method(method)
+                .uri(format!("/api/integrations/franklymail{path}"))
+                .header("content-type", "application/json");
+            for (name, value) in auth_headers(&browser, &account, &token) {
+                request = request.header(name, value);
+            }
+            let response = router.clone().oneshot(request.body(Body::from("{}")).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+    }
+}
+
+#[tokio::test]
 async fn non_admin_cannot_read_or_mutate_provider_settings() {
     let temp = TempDir::new().unwrap();
     let store = test_store();

@@ -816,7 +816,7 @@ mod tests {
             )
             .unwrap();
             let identity = db::identities::get_default_identity(&conn).unwrap().unwrap();
-            assert_eq!(identity.display_name, "Admin | PEPS VBC");
+            assert_eq!(identity.display_name, "Admin - PEPS VBC");
             imap.await.unwrap();
         }
     }

@@ -183,13 +183,14 @@ export async function apiPostFormData<T>(
 export async function apiPut<T>(
   path: string,
   body: Record<string, unknown>,
+  options: { accountId?: string } = {},
 ): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     method: "PUT",
     headers: {
       "Content-Type": "application/json",
       "X-Requested-With": "XMLHttpRequest",
-      ...getActiveAccountHeader(),
+      ...getActiveAccountHeader(options.accountId),
     },
     credentials: "same-origin",
     body: JSON.stringify(body),

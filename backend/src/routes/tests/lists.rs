@@ -470,6 +470,7 @@ async fn users_endpoint_is_admin_only_and_lists_sign_ins() {
     let shared = crate::db::shared_pool::open_shared_db(fixture.data_dir.path().to_str().unwrap()).unwrap();
     crate::db::lists::record_login(&shared, "carol@example.com").unwrap();
     crate::db::lists::record_login(&shared, "bob@example.com").unwrap();
+    crate::db::lists::record_login(&shared, "former@outside.org").unwrap();
 
     let (status, body) = fixture.get("/api/lists/users", &admin).await;
     assert_eq!(status, StatusCode::OK);

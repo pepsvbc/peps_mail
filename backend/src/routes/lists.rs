@@ -443,7 +443,10 @@ pub async fn list_users_handler(
         return Err(AppError::Forbidden(ACCESS_ADMIN_ONLY.to_string()));
     }
     let conn = open_db(&config)?;
-    let users = db::lists::list_users(&conn).map_err(AppError::InternalError)?;
+    let users: Vec<_> = db::lists::list_users(&conn).map_err(AppError::InternalError)?
+        .into_iter()
+        .filter(|user| config.is_email_domain_allowed(&user.email))
+        .collect();
     Ok(Json(serde_json::json!({ "users": users })).into_response())
 }
 

@@ -1,0 +1,16 @@
+Mail · PEPS VBC
+
+Welcome to your mailbox
+
+Your mailbox is ready. Create your password to start sending and receiving messages.
+
+Your address : {{mailbox}}
+
+Choose my password :
+{{link}}
+
+One-time link · Valid for 24 hours
+
+We never send passwords by email. Choose your own and keep this link private.
+
+Link expired? Request a new one on the sign-in page or contact your administrator. If you were not expecting this email, contact your administrator.

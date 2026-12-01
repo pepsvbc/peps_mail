@@ -43,7 +43,7 @@ const ADMIN_COOLDOWN_SECS: i64 = 60;
 const PUBLIC_DAILY_CAP: i64 = 5;
 const PUBLIC_BASE_COOLDOWN_SECS: i64 = 60;
 const DAY_SECS: i64 = 86_400;
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 fn db_error(_: rusqlite::Error) -> AppError {
     AppError::InternalError("Recovery storage unavailable".into())
@@ -118,31 +118,35 @@ fn migrate(conn: &mut Connection) -> Result<(), AppError> {
     if version >= SCHEMA_VERSION {
         return Ok(());
     }
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS recovery (email TEXT PRIMARY KEY, destination TEXT NOT NULL);",
-    )
-    .map_err(db_error)?;
-    // UNIQUE(email,purpose) made every new link replace the outstanding one.
-    // SQLite cannot drop a constraint, so rebuild the table, keeping
-    // outstanding links. Their origin is unknown; treat them as admin links.
-    if table_exists(&tx, "tokens")? {
-        tx.execute_batch(&format!(
-            "ALTER TABLE tokens RENAME TO tokens_v0;
-            {TOKENS_TABLE}
-            INSERT INTO tokens SELECT hash, email, destination, purpose, 'admin', expires, issued FROM tokens_v0;
-            DROP TABLE tokens_v0;"
-        ))
+    if version < 1 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS recovery (email TEXT PRIMARY KEY, destination TEXT NOT NULL);",
+        )
         .map_err(db_error)?;
-    } else {
-        tx.execute_batch(TOKENS_TABLE).map_err(db_error)?;
+        // UNIQUE(email,purpose) made every new link replace the outstanding one.
+        // SQLite cannot drop a constraint, so rebuild the table, keeping
+        // outstanding links. Their origin is unknown; treat them as admin links.
+        if table_exists(&tx, "tokens")? {
+            tx.execute_batch(&format!(
+                "ALTER TABLE tokens RENAME TO tokens_v0;
+                {TOKENS_TABLE}
+                INSERT INTO tokens SELECT hash, email, destination, purpose, 'admin', expires, issued FROM tokens_v0;
+                DROP TABLE tokens_v0;"
+            ))
+            .map_err(db_error)?;
+        } else {
+            tx.execute_batch(TOKENS_TABLE).map_err(db_error)?;
+        }
+        // Old cooldowns lasted at most a minute; they are safe to drop.
+        tx.execute_batch("DROP TABLE IF EXISTS cooldowns;")
+            .map_err(db_error)?;
+        tx.execute_batch(COOLDOWNS_TABLE).map_err(db_error)?;
+        if !table_exists(&tx, "public_sends")? {
+            tx.execute_batch(PUBLIC_SENDS_TABLE).map_err(db_error)?;
+        }
     }
-    // Old cooldowns lasted at most a minute; they are safe to drop.
-    tx.execute_batch("DROP TABLE IF EXISTS cooldowns;")
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS onboarding (email TEXT PRIMARY KEY);")
         .map_err(db_error)?;
-    tx.execute_batch(COOLDOWNS_TABLE).map_err(db_error)?;
-    if !table_exists(&tx, "public_sends")? {
-        tx.execute_batch(PUBLIC_SENDS_TABLE).map_err(db_error)?;
-    }
     tx.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))
         .map_err(db_error)?;
     tx.commit().map_err(db_error)
@@ -179,6 +183,23 @@ impl Storage {
             )
             .optional()
             .map_err(db_error)
+    }
+
+    pub fn start_onboarding(&self, email: &str) -> Result<(), AppError> {
+        self.open()?.execute("INSERT OR IGNORE INTO onboarding VALUES (?1)", [email])
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    pub fn onboarding_pending(&self, email: &str) -> Result<bool, AppError> {
+        self.open()?.query_row("SELECT EXISTS(SELECT 1 FROM onboarding WHERE email=?1)", [email], |row| row.get(0))
+            .map_err(db_error)
+    }
+
+    pub fn finish_onboarding(&self, email: &str) -> Result<(), AppError> {
+        self.open()?.execute("DELETE FROM onboarding WHERE email=?1", [email])
+            .map_err(db_error)?;
+        Ok(())
     }
     /// Issue a one-time link, or `None` while this origin is throttled for the
     /// mailbox. Valid links already sent stay usable: only the oldest beyond
@@ -321,7 +342,7 @@ impl Storage {
     pub fn forget_mailbox(&self, email: &str) -> Result<(), AppError> {
         let mut conn = self.open()?;
         let tx = conn.transaction().map_err(db_error)?;
-        for table in ["tokens", "recovery", "cooldowns", "public_sends"] {
+        for table in ["tokens", "recovery", "cooldowns", "public_sends", "onboarding"] {
             tx.execute(&format!("DELETE FROM {table} WHERE email=?1"), [email])
                 .map_err(db_error)?;
         }
@@ -332,6 +353,28 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onboarding_is_persistent_and_upgrade_preserves_links_and_cooldowns() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_str().unwrap();
+        let store = Storage::new(dir).unwrap();
+        store.set_recovery("user@example.com", "personal@example.org").unwrap();
+        let token = store.issue_welcome("user@example.com", "personal@example.org").unwrap().unwrap();
+        // Reproduce the schema of an existing installation.
+        store.open().unwrap().execute_batch("DROP TABLE onboarding; PRAGMA user_version=1;").unwrap();
+        let store = Storage::new(dir).unwrap();
+        assert!(!store.onboarding_pending("user@example.com").unwrap());
+        assert!(store.issue_welcome("user@example.com", "personal@example.org").unwrap().is_none());
+        assert!(store.consume(&token, "reset").is_ok());
+        store.start_onboarding("user@example.com").unwrap();
+        assert!(Storage::new(dir).unwrap().onboarding_pending("user@example.com").unwrap());
+        store.finish_onboarding("user@example.com").unwrap();
+        assert!(!Storage::new(dir).unwrap().onboarding_pending("user@example.com").unwrap());
+        store.start_onboarding("user@example.com").unwrap();
+        store.forget_mailbox("user@example.com").unwrap();
+        assert!(!store.onboarding_pending("user@example.com").unwrap());
+    }
 
     #[test]
     fn welcome_links_last_a_day_while_resets_expire_after_fifteen_minutes() {

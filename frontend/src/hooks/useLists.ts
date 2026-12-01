@@ -60,16 +60,19 @@ export function useDeleteList() {
   });
 }
 
-/** People who have signed in on this server (admins only), for the access picker. */
+/** Club mailboxes for sharing: live provider directory, or known sign-ins on generic servers. */
 export function useListUsers() {
   const isAdmin = useIsAdmin();
+  const accountId = useAuthStore((state) => state.activeAccountId);
   return useQuery({
-    queryKey: ["lists", "users"],
+    queryKey: ["lists", "users", accountId],
     queryFn: async () => {
-      const res = await apiGet<{ users: ListUser[] }>("/lists/users");
+      const capabilities = await apiGet<{ franklymail: boolean }>("/integrations/capabilities");
+      const path = capabilities.franklymail ? "/integrations/franklymail/list-users" : "/lists/users";
+      const res = await apiGet<{ users: ListUser[] }>(path, { accountId: accountId! });
       return res.users;
     },
     enabled: isAdmin,
-    staleTime: 5 * 60_000,
+    staleTime: 60_000,
   });
 }

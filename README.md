@@ -40,7 +40,7 @@ Configure these in your private `.env`:
 | `SMTP_HOST`, `SMTP_PORT` | Outgoing mail server |
 | `ALLOWED_EMAIL_DOMAINS` | Domains allowed to sign in, e.g. `pepsvbc.ch` |
 | `LOGIN_DEFAULT_DOMAIN` | Optional domain for short logins such as `admin`; defaults to the sole allowed domain |
-| `AFFILIATION` | Optional organization in default sender names: `AFFILIATION="PEPS VBC"` makes `user@example.com` display as `User \| PEPS VBC`. Existing empty names are filled at sign-in; custom names are preserved. |
+| `AFFILIATION` | Optional organization in default sender names: `AFFILIATION="PEPS VBC"` makes `user@example.com` display as `User - PEPS VBC`. Existing empty names are filled at sign-in; custom names are preserved. |
 | `ADMIN_EMAILS` | Mailboxes allowed to manage shared distribution lists |
 | `FRANKLYMAIL_ADMIN_EMAILS` | Mailboxes allowed to administer FranklyMail users (separate on purpose; see below) |
 
@@ -71,6 +71,10 @@ This separate module is disabled by default. The standard mail client works with
 
 Admins can create a mailbox and register its owner’s personal email. The owner receives a one-time welcome link to choose a password, valid for **24 hours**. Password-reset links for existing mailboxes expire after **15 minutes**. Verify the personal address before entering it, since it grants password-reset access. Existing mailboxes can also receive reset links.
 
+When creating a user, admins can optionally forward incoming mail to that personal address while keeping a copy in the club mailbox. The first webmail sign-in shows the current forwarding status, a control to turn it off, and a link to phone/computer setup. Dismissal is saved per mailbox. Users can change their own forwarding later in **Settings → Automatic forwarding**. If initial forwarding cannot be confirmed, the invitation is still sent and the admin sees a warning to check the user’s settings.
+
+The distribution-list **Share with** picker suggests current club mailbox accounts, including users who have not signed in yet. Only list administrators can read this directory; it excludes personal recovery addresses and domains outside the configured club domains. Without FranklyMail, suggestions use accounts that have signed in to this server.
+
 Admins can delete a user from **Users → Manage user → Delete user**, after typing the address to confirm. FranklyMail takes the address out of service and retains its mail.
 
 Users can change their own password in **Settings → Change password** by confirming their current password. They must sign in again afterwards and update their other mail apps.
@@ -78,6 +82,8 @@ Users can change their own password in **Settings → Change password** by confi
 Forwarding runs on **FranklyMail’s server**, so it continues when this app is offline. Existing server rules are preserved and may affect delivery; avoid editing rules in multiple clients at once. Run one app instance for this integration.
 
 Welcome/reset emails include styled HTML with a button and visible URL, plus plain text. Edit the [bundled templates](backend/src/integrations/franklymail/templates/), or mount custom files and set their `FRANKLYMAIL_*_TEMPLATE_PATH` options in `.env`. Keep `{{link}}` in each template; `{{mailbox}}` inserts the mailbox address.
+
+Bundled emails use the club’s purple colors and **Mail · PEPS VBC** branding. Subjects, HTML and plain text follow the language selected in the UI by the person requesting the email (French or English); requests without a supported language default to French. Custom template files are used as written in either language. To preview all bundled emails locally, run `cargo test export_email_previews -- --ignored` in `backend/` and open the files in `backend/target/email-previews/`.
 
 ## Development
 

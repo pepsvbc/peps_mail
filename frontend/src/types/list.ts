@@ -48,5 +48,5 @@ export interface UpdateListRequest {
 
 export interface ListUser {
   email: string;
-  last_login: string;
+  last_login?: string;
 }

@@ -3,6 +3,7 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import Link from "next/link";
 import { useMutation } from "@tanstack/react-query";
+import { getLanguage } from "@/lib/i18n";
 import { apiPost } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -30,7 +31,7 @@ function RecoveryForm() {
     }
   }, [token]);
   const action = useMutation({
-    mutationFn: () => token ? apiPost(`${ROOT}/recovery/reset`, { token, new_password: password }) : apiPost(`${ROOT}/recovery/request`, { email }),
+    mutationFn: () => token ? apiPost(`${ROOT}/recovery/reset`, { token, new_password: password }) : apiPost(`${ROOT}/recovery/request`, { email, language: getLanguage() }),
     onSuccess: () => { setPassword(""); setConfirm(""); },
   });
   function submit(e: FormEvent) {

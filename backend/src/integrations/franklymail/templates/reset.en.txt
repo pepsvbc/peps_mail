@@ -1,0 +1,16 @@
+Mail · PEPS VBC
+
+A fresh password
+
+A password reset was requested for your mailbox. Choose a new password to regain access.
+
+Mailbox address : {{mailbox}}
+
+Reset my password :
+{{link}}
+
+One-time link · Valid for 15 minutes
+
+Your current password stays the same until you choose a new one. Keep this link private.
+
+Didn’t request this? You can ignore this email. Your current password will stay the same.

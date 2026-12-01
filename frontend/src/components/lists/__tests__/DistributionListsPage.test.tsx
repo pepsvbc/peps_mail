@@ -21,10 +21,11 @@ function makeList(overrides: Partial<DistributionList>): DistributionList {
   };
 }
 
-function mockServer(lists: DistributionList[], users: string[] = []) {
+function mockServer(lists: DistributionList[], users: string[] = [], provider = false) {
   vi.mocked(apiGet).mockImplementation((async (path: string) => {
     if (path === "/lists") return { lists };
-    if (path === "/lists/users") return { users: users.map((email) => ({ email, last_login: "2026-11-01T00:00:00Z" })) };
+    if (path === "/integrations/capabilities") return { franklymail: provider };
+    if (path === "/lists/users" || path === "/integrations/franklymail/list-users") return { users: users.map((email) => ({ email })) };
     throw new Error(`unexpected ${path}`);
   }) as typeof apiGet);
   vi.mocked(apiPost).mockImplementation((async (_path: string, body: Record<string, unknown>) => ({ ...makeList({}), ...body })) as typeof apiPost);
@@ -60,6 +61,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("distribution list settings", () => {
+  it("suggests a newly provisioned club account in Share with", async () => {
+    setAdmin(true);
+    mockServer([], ["new.member@example.com"], true);
+    renderSettings();
+    fireEvent.click(await screen.findByRole("button", { name: "New list" }));
+    const dialog = await screen.findByRole("dialog");
+    const input = within(dialog).getByLabelText("Share with");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "new.mem" } });
+    fireEvent.mouseDown(await within(dialog).findByRole("option", { name: "new.member@example.com" }));
+    expect(within(dialog).getByRole("list", { name: "People with access" })).toHaveTextContent("new.member@example.com");
+    expect(apiGet).toHaveBeenCalledWith("/integrations/franklymail/list-users", { accountId: "a" });
+  });
   it("shows empty states and creates a personal list with validated, de-duplicated members", async () => {
     mockServer([]);
     renderSettings();

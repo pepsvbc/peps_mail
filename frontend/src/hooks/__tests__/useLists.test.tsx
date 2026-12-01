@@ -77,6 +77,18 @@ describe("distribution list hooks", () => {
     act(() => setAdmin(true));
     await waitFor(() => expect(result.current.users.data).toEqual([{ email: "coach@example.com", last_login: "2026-11-01T00:00:00Z" }]));
     expect(result.current.isAdmin).toBe(true);
-    expect(apiGet).toHaveBeenCalledWith("/lists/users");
+    expect(apiGet).toHaveBeenCalledWith("/lists/users", { accountId: "a" });
+  });
+
+  it("uses current club mailboxes even before they sign in, instead of past sign-ins", async () => {
+    setAdmin(true);
+    vi.mocked(apiGet).mockImplementation(async (path) => path === "/integrations/capabilities"
+      ? { franklymail: true }
+      : { users: [{ email: "new@example.com" }] });
+    const { wrapper } = setup();
+    const { result } = renderHook(useListUsers, { wrapper });
+    await waitFor(() => expect(result.current.data).toEqual([{ email: "new@example.com" }]));
+    expect(apiGet).toHaveBeenCalledWith("/integrations/franklymail/list-users", { accountId: "a" });
+    expect(vi.mocked(apiGet).mock.calls.some(([path]) => path === "/lists/users")).toBe(false);
   });
 });

@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { fetchAccounts } from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { ComposeDialog } from "@/components/mail/ComposeDialog";
+import { FirstLoginSetup } from "@/integrations/franklymail/AccountSetup";
 
 export default function AuthLayout({
   children,
@@ -57,6 +58,7 @@ export default function AuthLayout({
     <>
       {children}
       <ComposeDialog />
+      <FirstLoginSetup />
     </>
   );
 }

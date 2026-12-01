@@ -2,6 +2,16 @@ use super::*;
 use crate::smtp::client::mock::MockSmtpClient;
 use std::sync::Mutex as StdMutex;
 
+#[test]
+fn email_requests_use_french_by_default_and_accept_english() {
+    for (extra, expected) in [(json!({}), Language::Fr), (json!({"language":"en"}), Language::En), (json!({"language":"de"}), Language::Fr)] {
+        let mut body = json!({"email":"user@example.com", "personal_email":"personal@example.org"});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let invitation: Invitation = serde_json::from_value(body).unwrap();
+        assert_eq!(invitation.language, expected);
+    }
+}
+
 struct RecordingSmtp {
     messages: MockSmtpClient,
     credentials: StdMutex<Vec<SmtpCredentials>>,
@@ -84,11 +94,20 @@ fn recovery_config(admins: &str) -> config::Config {
 
 #[tokio::test]
 async fn welcome_link_sets_password_once_without_exposing_initial_credentials() {
+    for (forward, fail_forwarding) in [(false, false), (true, false), (true, true)] {
+        check_welcome_invitation(forward, fail_forwarding).await;
+    }
+}
+
+async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
     let provisioned = Arc::new(StdMutex::new(Vec::<Value>::new()));
     let passwords = Arc::new(StdMutex::new(Vec::<Value>::new()));
     let list_state = provisioned.clone();
     let create_state = provisioned.clone();
     let password_state = passwords.clone();
+    let script = Arc::new(StdMutex::new(String::new()));
+    let read = script.clone();
+    let write = script.clone();
     let provider = Router::new()
         .route("/domains", get(|| async { Json(json!({"domains":[{"id":"00000000-0000-0000-0000-000000000001","domain":"example.com"}]})) }))
         .route("/mailboxes", get(move || {
@@ -98,6 +117,14 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
             create_state.lock().unwrap().push(body);
             async { Json(json!({"status":"provisioning","password":"upstream-password"})) }
         }))
+        .route("/mailboxes/{id}/sieve", get(move || {
+            let script = read.lock().unwrap().clone();
+            async move { Json(json!({"script":script,"managedRulesPresent":false})) }
+        }).put(move |Json(body): Json<Value>| {
+            *write.lock().unwrap() = body["script"].as_str().unwrap().to_string();
+            async { Json(json!({"ok":true})) }
+        }))
+        .route("/sieve/validate", post(move || async move { Json(json!({"valid":!fail_forwarding})) }))
         .route("/mailboxes/{id}/password", post(move |Json(body): Json<Value>| {
             password_state.lock().unwrap().push(body);
             async { Json(json!({"status":"provisioning","password":"upstream-password"})) }
@@ -138,13 +165,25 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
         Extension(admin.clone()),
         Extension(smtp_client),
         Json(Invitation {
+                forward_to_personal: forward,
+                language: Language::default(),
             email: "new@example.com".into(),
             personal_email: "person@personal.org".into(),
         }),
     )
     .await
     .unwrap();
-    assert_eq!(response.0, json!({"ok":true}));
+    assert_eq!(response.0["ok"], true);
+    if forward {
+        assert_eq!(response.0["forwarding_configured"], !fail_forwarding);
+    }
+    let (_, rule) = sieve::split(&script.lock().unwrap()).unwrap();
+    assert_eq!(rule.enabled, forward && !fail_forwarding);
+    if rule.enabled {
+        assert_eq!(rule.address, "person@personal.org");
+        assert!(rule.keep_copy);
+    }
+    assert!(i.storage.onboarding_pending("new@example.com").unwrap());
     assert!(!stale.exists());
     let available = mailboxes(Extension(i.clone()), Extension(app.clone()), Extension(admin))
         .await
@@ -163,7 +202,8 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
     assert_eq!(message.from, "noreply@example.com");
     assert_eq!(message.to, vec!["person@personal.org"]);
     assert!(message.text_body.contains("new@example.com"));
-    assert!(message.text_body.contains("24 hours"));
+    assert!(message.text_body.contains("24 heures"));
+    assert_eq!(message.subject, "Bienvenue — choisissez votre mot de passe");
     assert!(!message.text_body.contains("upstream-password"));
     let initial = provisioned.lock().unwrap()[0]["password"]
         .as_str()
@@ -181,18 +221,21 @@ async fn welcome_link_sets_password_once_without_exposing_initial_credentials() 
         .html_body
         .as_ref()
         .expect("welcome HTML alternative");
-    assert!(html.contains("Choose my password"));
-    assert!(html.contains("24 hours"));
+    assert!(html.contains("Choisir mon mot de passe"));
+    assert!(html.contains("24 heures"));
     assert_eq!(html.matches(link).count(), 3);
     assert!(!html.contains(&initial));
     send_link(
         &i,
         &app,
         smtp.as_ref(),
-        "new@example.com",
-        "person@personal.org",
-        "reset-example-token",
-        false,
+        LinkEmail {
+            mailbox: "new@example.com",
+            destination: "person@personal.org",
+            token: "reset-example-token",
+            welcome: false,
+            language: Language::En,
+        },
     )
     .await
     .unwrap();
@@ -630,6 +673,73 @@ fn shared_app(temp: &tempfile::TempDir) -> Arc<AppConfig> {
 }
 
 #[tokio::test]
+async fn list_sharing_directory_includes_new_club_accounts_and_excludes_other_domains() {
+    let provider = Router::new().route("/mailboxes", get(|| async {
+        Json(json!({"mailboxes":[
+            {"id":uuid::Uuid::from_u128(1),"address":"new@example.com"},
+            {"id":uuid::Uuid::from_u128(2),"address":"NEW@example.com"},
+            {"id":uuid::Uuid::from_u128(3),"address":"outside@other.org"},
+            {"id":uuid::Uuid::from_u128(4),"address":"excluded@excluded.example"}
+        ]}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, provider).await.unwrap(); });
+    let temp = tempfile::tempdir().unwrap();
+    let mut app = (*shared_app(&temp)).clone();
+    app.admin_emails = Some("lists@example.com".into());
+    app.allowed_email_domains = Some("example.com".into());
+    let app = Arc::new(app);
+    let i = integration(base, &temp, config::Config {
+        domains: "example.com,excluded.example".into(),
+        ..recovery_config("provider-admin@example.com")
+    });
+    i.storage.set_recovery("new@example.com", "private@personal.org").unwrap();
+    let store = SessionStore::new(std::time::Duration::from_secs(3600));
+    let admin = session(&store, "lists@example.com");
+    assert!(!i.config.is_admin(&admin.email));
+    let response = list_users(Extension(i.clone()), Extension(app.clone()), Extension(admin)).await.unwrap();
+    assert_eq!(response.0, json!({"users":[{"email":"new@example.com"}]}));
+    for email in ["member@example.com", "provider-admin@example.com"] {
+        assert!(matches!(list_users(Extension(i.clone()), Extension(app.clone()), Extension(session(&store, email))).await, Err(AppError::Forbidden(_))));
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn owner_can_disable_forwarding_and_dismiss_only_their_own_onboarding() {
+    let (base, server) = sieve_provider().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = shared_app(&temp);
+    let i = integration(base, &temp, recovery_config("admin@example.com"));
+    let store = SessionStore::new(std::time::Duration::from_secs(3600));
+    let member = session(&store, "member@example.com");
+    let smtp: Arc<dyn SmtpClient> = Arc::new(RecordingSmtp::new());
+    i.storage.start_onboarding("member@example.com").unwrap();
+    i.storage.start_onboarding("boss@example.com").unwrap();
+    onboarding::enable_initial_forwarding(&i, "member@example.com", "personal@example.org").await.unwrap();
+    let capabilities = account_capabilities(Extension(i.clone()), Extension(app.clone()), Extension(member.clone())).await.unwrap();
+    assert_eq!(capabilities.0["onboarding_pending"], true);
+    let current = onboarding::account_settings(Extension(i.clone()), Extension(app.clone()), Extension(member.clone())).await.unwrap();
+    assert_eq!(current.0["forwarding"]["address"], "personal@example.org");
+    assert_eq!(current.0["forwarding"]["keep_copy"], true);
+    let body = json!({"revision":current.0["revision"],"forwarding":{"enabled":false,"address":"personal@example.org","keep_copy":true}});
+    let mut forged = body.clone();
+    forged["email"] = json!("boss@example.com");
+    assert!(serde_json::from_value::<onboarding::OwnForwarding>(forged).is_err());
+    let mut wrong_server = member.clone();
+    wrong_server.imap_host = "another.example.org".into();
+    assert!(onboarding::account_settings(Extension(i.clone()), Extension(app.clone()), Extension(wrong_server)).await.is_err());
+    let _ = onboarding::account_forwarding(Extension(i.clone()), Extension(app.clone()), Extension(member.clone()), Extension(smtp), Json(serde_json::from_value(body).unwrap())).await.unwrap();
+    let current = onboarding::account_settings(Extension(i.clone()), Extension(app.clone()), Extension(member.clone())).await.unwrap();
+    assert_eq!(current.0["forwarding"]["enabled"], false);
+    let _ = onboarding::finish_onboarding(Extension(i.clone()), Extension(app), Extension(member)).await.unwrap();
+    assert!(!i.storage.onboarding_pending("member@example.com").unwrap());
+    assert!(i.storage.onboarding_pending("boss@example.com").unwrap());
+    server.abort();
+}
+
+#[tokio::test]
 async fn other_admins_are_protected_and_owners_are_told_about_changes() {
     let (base, server) = sieve_provider().await;
     let temp = tempfile::tempdir().unwrap();
@@ -650,6 +760,8 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
             Extension(admin.clone()),
             Extension(smtp_client.clone()),
             Json(Invitation {
+                forward_to_personal: false,
+                language: Language::En,
                 email: email.into(),
                 personal_email: personal.into(),
             }),
@@ -662,6 +774,7 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
             Extension(admin.clone()),
             Extension(smtp_client.clone()),
             Json(ForwardRequest {
+                language: Language::En,
                 email: email.into(),
                 revision,
                 forwarding: sieve::Forwarding {
@@ -678,6 +791,7 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
             Extension(app.clone()),
             Extension(admin.clone()),
             Query(Target {
+                language: Language::En,
                 email: email.into(),
             }),
         )
@@ -718,6 +832,8 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
             Extension(admin.clone()),
             Extension(smtp_client.clone()),
             Json(Invitation {
+                forward_to_personal: false,
+                language: Language::En,
                 email: "Chief@example.com".into(),
                 personal_email: "attacker@other.org".into(),
             }),
@@ -836,6 +952,8 @@ async fn anonymous_requests_do_not_block_or_revoke_administrator_links() {
         Extension(admin.clone()),
         Extension(smtp_client.clone()),
         Json(Invitation {
+                forward_to_personal: false,
+                language: Language::En,
             email: "member@example.com".into(),
             personal_email: "owner@other.org".into(),
         }),
@@ -858,6 +976,7 @@ async fn anonymous_requests_do_not_block_or_revoke_administrator_links() {
             Extension(app.clone()),
             Extension(smtp_client.clone()),
             Json(Target {
+                language: Language::En,
                 email: "member@example.com".into(),
             }),
         )
@@ -872,6 +991,7 @@ async fn anonymous_requests_do_not_block_or_revoke_administrator_links() {
             Extension(app.clone()),
             Extension(smtp_client.clone()),
             Json(Target {
+                language: Language::En,
                 email: email.into(),
             }),
         )

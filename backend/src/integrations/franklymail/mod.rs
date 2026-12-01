@@ -2,6 +2,7 @@
 mod client;
 pub mod config;
 mod emails;
+mod onboarding;
 mod sieve;
 mod storage;
 
@@ -29,6 +30,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc, time::Duration};
 use storage::Origin;
+use emails::Language;
 use tokio::sync::{Mutex, OwnedMutexGuard, Semaphore};
 use tower_governor::{GovernorLayer, governor::GovernorConfig};
 
@@ -157,6 +159,10 @@ pub fn router(config: config::Config, app: &AppConfig) -> Result<Router, AppErro
         .layer(middleware::from_fn(auth_guard));
     let account = Router::new()
         .route("/account", get(account_capabilities))
+        .route("/list-users", get(list_users))
+        .route("/account/settings", get(onboarding::account_settings))
+        .route("/account/forwarding", put(onboarding::account_forwarding))
+        .route("/account/onboarding", post(onboarding::finish_onboarding))
         .route("/password", post(change_password))
         .layer(GovernorLayer::new(signed_in))
         .layer(middleware::from_fn(auth_guard));
@@ -271,11 +277,36 @@ async fn account_capabilities(
     Extension(i): Extension<Arc<Integration>>,
     Extension(app): Extension<Arc<AppConfig>>,
     Extension(s): Extension<SessionState>,
-) -> Json<Value> {
-    Json(json!({
-        "change_password": own_mailbox(&i, &app, &s).is_ok(),
+) -> Result<Json<Value>, AppError> {
+    let own = own_mailbox(&i, &app, &s).ok();
+    let pending = match &own {
+        Some(email) => i.storage.onboarding_pending(email)?,
+        None => false,
+    };
+    Ok(Json(json!({
+        "change_password": own.is_some(),
+        "onboarding_pending": pending,
         "admin": is_admin_session(&i, &app, &s),
-    }))
+    })))
+}
+
+/// Limited directory for distribution-list sharing, including users who have never signed in.
+/// List administrators receive mailbox addresses only, not provider settings or recovery data.
+async fn list_users(
+    Extension(i): Extension<Arc<Integration>>,
+    Extension(app): Extension<Arc<AppConfig>>,
+    Extension(s): Extension<SessionState>,
+) -> Result<Json<Value>, AppError> {
+    if !app.is_admin(&s.email) {
+        return Err(AppError::Forbidden("Only admins can manage list access".into()));
+    }
+    own_mailbox(&i, &app, &s)?;
+    let emails: std::collections::BTreeSet<_> = i.client.mailboxes().await?
+        .into_iter()
+        .filter_map(|mailbox| target(&i, &app, &mailbox.address).ok())
+        .collect();
+    let users: Vec<_> = emails.into_iter().map(|email| json!({"email":email})).collect();
+    Ok(Json(json!({"users":users})))
 }
 
 #[derive(Deserialize)]
@@ -380,6 +411,8 @@ async fn mailboxes(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Target {
+    #[serde(default)]
+    language: Language,
     email: String,
 }
 async fn settings(
@@ -405,6 +438,8 @@ async fn settings(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ForwardRequest {
+    #[serde(default)]
+    language: Language,
     email: String,
     revision: String,
     forwarding: sieve::Forwarding,
@@ -471,6 +506,7 @@ async fn forwarding_inner(
             },
             &email,
             &recipients,
+            body.language,
         )
         .await;
     }
@@ -532,25 +568,34 @@ async fn deliver(
     }
 }
 
+struct LinkEmail<'a> {
+    mailbox: &'a str,
+    destination: &'a str,
+    token: &'a str,
+    welcome: bool,
+    language: Language,
+}
+
 async fn send_link(
     i: &Integration,
     app: &AppConfig,
     smtp: &dyn SmtpClient,
-    mailbox: &str,
-    destination: &str,
-    token: &str,
-    welcome: bool,
+    email: LinkEmail<'_>,
 ) -> Result<(), AppError> {
+    let LinkEmail {
+        mailbox,
+        destination,
+        token,
+        welcome,
+        language,
+    } = email;
     let link = format!(
         "{}/franklymail-recovery#token={token}",
         i.config.public_url.trim_end_matches('/')
     );
-    let (subject, template) = if welcome {
-        ("Welcome — choose your mailbox password", &i.welcome)
-    } else {
-        ("Reset your mailbox password", &i.reset)
-    };
-    let (text_body, html_body) = template.render(mailbox, &link);
+    let template = if welcome { &i.welcome } else { &i.reset };
+    let subject = template.subject(language);
+    let (text_body, html_body) = template.render(mailbox, &link, language);
     deliver(i, app, smtp, destination, subject, text_body, html_body).await.map_err(|_| AppError::ServiceUnavailable("The mailbox is saved, but email delivery could not be confirmed. Wait one minute, then send a new link from administration.".into()))
 }
 
@@ -562,6 +607,7 @@ async fn notify(
     notice: &emails::Notice<'_>,
     mailbox: &str,
     recipients: &[String],
+    language: Language,
 ) {
     if !i.config.recovery_enabled() {
         tracing::warn!(
@@ -569,7 +615,7 @@ async fn notify(
         );
         return;
     }
-    let rendered = notice.render(mailbox);
+    let rendered = notice.render(mailbox, language);
     let mut sent: Vec<&str> = vec![];
     for recipient in recipients {
         if sent.iter().any(|s| s.eq_ignore_ascii_case(recipient)) {
@@ -596,6 +642,10 @@ async fn notify(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Invitation {
+    #[serde(default)]
+    forward_to_personal: bool,
+    #[serde(default)]
+    language: Language,
     email: String,
     personal_email: String,
 }
@@ -672,7 +722,7 @@ async fn create_mailbox_inner(
     // so its administrator rights, to whoever creates it.
     not_other_admin(i, &s.email, &email)?;
     let personal = personal_email(&body.personal_email, &email)?;
-    let assigned = {
+    let (assigned, forwarding_configured) = {
         let _lock = i.lock(&email).await;
         if i.client
             .mailboxes()
@@ -688,16 +738,35 @@ async fn create_mailbox_inner(
         // drafts, identities or search index.
         wipe_local_data(&app.data_dir, [email.as_str(), body.email.trim()]).await;
         i.client.create_mailbox(&email).await?;
-        assign_recovery(i, &email, &personal, true)?
+        i.storage.start_onboarding(&email)?;
+        let assigned = assign_recovery(i, &email, &personal, true)?;
+        let forwarding_configured = if body.forward_to_personal {
+            let result = onboarding::enable_initial_forwarding(i, &email, &personal).await;
+            audit(&s.email, "forwarding.configure_initial", &email, &result);
+            Some(result.is_ok())
+        } else {
+            None
+        };
+        (assigned, forwarding_configured)
     };
     // A leftover address from a former mailbox is told it no longer applies.
     if let Some(Some(old)) = &assigned.changed_from {
-        notify(i, app, smtp, &emails::Notice::RecoveryChanged, &email, std::slice::from_ref(old)).await;
+        notify(i, app, smtp, &emails::Notice::RecoveryChanged, &email, std::slice::from_ref(old), body.language).await;
     }
     let token = assigned.token()?;
-    send_link(i, app, smtp, &email, &personal, &token, true).await?;
+    send_link(i, app, smtp, LinkEmail {
+        mailbox: &email,
+        destination: &personal,
+        token: &token,
+        welcome: true,
+        language: body.language,
+    }).await?;
     audit_event(&s.email, "invite.send", &email, "success");
-    Ok(Json(json!({"ok":true})))
+    let mut response = json!({"ok":true});
+    if let Some(configured) = forwarding_configured {
+        response["forwarding_configured"] = json!(configured);
+    }
+    Ok(Json(response))
 }
 
 async fn admin_recovery(
@@ -733,10 +802,16 @@ async fn admin_recovery_inner(
         // Tell the mailbox and whoever controlled recovery until now.
         let mut recipients = vec![email.clone()];
         recipients.extend(old.clone());
-        notify(i, app, smtp, &emails::Notice::RecoveryChanged, &email, &recipients).await;
+        notify(i, app, smtp, &emails::Notice::RecoveryChanged, &email, &recipients, body.language).await;
     }
     let token = assigned.token()?;
-    send_link(i, app, smtp, &email, &personal, &token, false).await?;
+    send_link(i, app, smtp, LinkEmail {
+        mailbox: &email,
+        destination: &personal,
+        token: &token,
+        welcome: false,
+        language: body.language,
+    }).await?;
     audit_event(&s.email, "reset_link.send", &email, "success");
     Ok(Json(json!({"ok":true})))
 }
@@ -886,7 +961,13 @@ async fn request_reset(
             let Some((destination, token)) = issued else {
                 return Ok("throttled");
             };
-            send_link(&i, &app, smtp.as_ref(), &email, &destination, &token, false).await?;
+            send_link(&i, &app, smtp.as_ref(), LinkEmail {
+                mailbox: &email,
+                destination: &destination,
+                token: &token,
+                welcome: false,
+                language: body.language,
+            }).await?;
             Ok::<_, AppError>("sent")
         }
         .await;
