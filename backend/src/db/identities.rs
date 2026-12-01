@@ -245,10 +245,10 @@ mod tests {
     #[test]
     fn login_initializes_names_without_overwriting_user_settings() {
         let conn = open_test_db();
-        let email = "joao@pepsvbc.ch";
-        initialize_login_identity(&conn, email, "Joao | PEPS VBC").unwrap();
+        let email = "user@example.com";
+        initialize_login_identity(&conn, email, "User | PEPS VBC").unwrap();
         let identity = get_default_identity(&conn).unwrap().unwrap();
-        assert_eq!(identity.display_name, "Joao | PEPS VBC");
+        assert_eq!(identity.display_name, "User | PEPS VBC");
 
         // Existing blank names receive the default without changing other fields.
         update_identity(
@@ -262,9 +262,9 @@ mod tests {
             },
         )
         .unwrap();
-        initialize_login_identity(&conn, "JOAO@PEPSVBC.CH", "Joao | PEPS VBC").unwrap();
+        initialize_login_identity(&conn, "USER@EXAMPLE.COM", "User | PEPS VBC").unwrap();
         let identity = get_identity(&conn, identity.id).unwrap().unwrap();
-        assert_eq!(identity.display_name, "Joao | PEPS VBC");
+        assert_eq!(identity.display_name, "User | PEPS VBC");
         assert_eq!(identity.signature_html, "<p>Thanks</p>");
         assert!(identity.is_default);
 
@@ -272,17 +272,17 @@ mod tests {
             &conn,
             identity.id,
             &UpdateIdentity {
-                display_name: Some("João Silva".into()),
+                display_name: Some("Élise Martin".into()),
                 signature_html: None,
                 email: None,
                 is_default: None,
             },
         )
         .unwrap();
-        initialize_login_identity(&conn, email, "Joao | New affiliation").unwrap();
+        initialize_login_identity(&conn, email, "User | New affiliation").unwrap();
         assert_eq!(
             get_identity(&conn, identity.id).unwrap().unwrap().display_name,
-            "João Silva"
+            "Élise Martin"
         );
         assert_eq!(list_identities(&conn).unwrap().len(), 1);
     }

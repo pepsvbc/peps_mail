@@ -40,7 +40,7 @@ Configure these in your private `.env`:
 | `SMTP_HOST`, `SMTP_PORT` | Outgoing mail server |
 | `ALLOWED_EMAIL_DOMAINS` | Domains allowed to sign in, e.g. `pepsvbc.ch` |
 | `LOGIN_DEFAULT_DOMAIN` | Optional domain for short logins such as `admin`; defaults to the sole allowed domain |
-| `AFFILIATION` | Optional organization in default sender names: `AFFILIATION="PEPS VBC"` makes `joao@pepsvbc.ch` display as `Joao \| PEPS VBC`. Existing empty names are filled at sign-in; custom names are preserved. |
+| `AFFILIATION` | Optional organization in default sender names: `AFFILIATION="PEPS VBC"` makes `user@example.com` display as `User \| PEPS VBC`. Existing empty names are filled at sign-in; custom names are preserved. |
 | `ADMIN_EMAILS` | Mailboxes allowed to manage shared distribution lists |
 | `FRANKLYMAIL_ADMIN_EMAILS` | Mailboxes allowed to administer FranklyMail users (separate on purpose; see below) |
 

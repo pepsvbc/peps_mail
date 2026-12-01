@@ -181,20 +181,20 @@ mod tests {
     #[test]
     fn generated_names_use_email_and_optional_affiliation() {
         let mut config: AppConfig = figment::Figment::new().extract().unwrap();
-        assert_eq!(default_display_name(&config, "joao@pepsvbc.ch"), "Joao");
+        assert_eq!(default_display_name(&config, "user@example.com"), "User");
         config.affiliation = Some("  PEPS VBC  ".into());
         assert_eq!(
-            default_display_name(&config, "joao@pepsvbc.ch"),
-            "Joao | PEPS VBC"
+            default_display_name(&config, "user@example.com"),
+            "User | PEPS VBC"
         );
         assert_eq!(
             default_display_name(&config, "élise@example.com"),
             "Élise | PEPS VBC"
         );
         config.affiliation = Some("  ".into());
-        assert_eq!(default_display_name(&config, "joao@pepsvbc.ch"), "Joao");
+        assert_eq!(default_display_name(&config, "user@example.com"), "User");
         config.affiliation = Some(format!("<@>\r\n{}", "é".repeat(150)));
-        let name = default_display_name(&config, "joao@pepsvbc.ch");
+        let name = default_display_name(&config, "user@example.com");
         assert!(validate_display_name(&name).is_ok());
     }
 
