@@ -32,6 +32,27 @@ pub(crate) fn ensure_sender_allowed(
 /// Longest display name accepted for an identity, in characters.
 const MAX_DISPLAY_NAME_CHARS: usize = 100;
 
+/// Build an editable default while respecting the same constraints as user-entered names.
+pub(crate) fn default_display_name(config: &AppConfig, email: &str) -> String {
+    let local = email
+        .trim()
+        .rsplit_once('@')
+        .map_or(email.trim(), |(local, _)| local);
+    let mut chars = local.chars();
+    let name = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    };
+    let name = match config.affiliation.as_deref().map(str::trim) {
+        Some(affiliation) if !affiliation.is_empty() => format!("{name} | {affiliation}"),
+        _ => name,
+    };
+    name.chars()
+        .filter(|c| !matches!(c, '<' | '>' | '@') && !c.is_control())
+        .take(MAX_DISPLAY_NAME_CHARS)
+        .collect()
+}
+
 /// Reject display names that could pass for a different sender.
 ///
 /// The name is free text shown by recipients' mail clients, so a name such
@@ -91,10 +112,13 @@ pub async fn get_identity_handler(
 pub async fn create_identity_handler(
     Extension(session): Extension<SessionState>,
     Extension(config): Extension<Arc<AppConfig>>,
-    Json(data): Json<CreateIdentity>,
+    Json(mut data): Json<CreateIdentity>,
 ) -> Result<Response, AppError> {
     if data.email.trim().is_empty() {
         return Err(AppError::BadRequest("Email is required".to_string()));
+    }
+    if data.display_name.trim().is_empty() {
+        data.display_name = default_display_name(&config, &data.email);
     }
     validate_display_name(&data.display_name)?;
     ensure_sender_allowed(&config, &session, &data.email)?;
@@ -153,6 +177,26 @@ pub async fn delete_identity_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_names_use_email_and_optional_affiliation() {
+        let mut config: AppConfig = figment::Figment::new().extract().unwrap();
+        assert_eq!(default_display_name(&config, "joao@pepsvbc.ch"), "Joao");
+        config.affiliation = Some("  PEPS VBC  ".into());
+        assert_eq!(
+            default_display_name(&config, "joao@pepsvbc.ch"),
+            "Joao | PEPS VBC"
+        );
+        assert_eq!(
+            default_display_name(&config, "élise@example.com"),
+            "Élise | PEPS VBC"
+        );
+        config.affiliation = Some("  ".into());
+        assert_eq!(default_display_name(&config, "joao@pepsvbc.ch"), "Joao");
+        config.affiliation = Some(format!("<@>\r\n{}", "é".repeat(150)));
+        let name = default_display_name(&config, "joao@pepsvbc.ch");
+        assert!(validate_display_name(&name).is_ok());
+    }
 
     #[test]
     fn ordinary_display_names_are_accepted() {

@@ -79,6 +79,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub login_default_domain: Option<String>,
 
+    /// Optional affiliation appended to generated sender names, e.g. `Joao | PEPS VBC`.
+    #[serde(default)]
+    pub affiliation: Option<String>,
+
     /// Comma-separated admin email addresses (e.g. may manage shared lists).
     #[serde(default)]
     pub admin_emails: Option<String>,
@@ -210,6 +214,7 @@ mod tests {
         assert_eq!(config.static_dir, "./static");
         assert_eq!(config.environment, "production");
         assert!(config.trusted_proxies.is_none());
+        assert!(config.affiliation.is_none());
         assert!(!config.allow_any_sender);
         assert!(config.is_email_domain_allowed("anyone@anywhere.example"));
         assert!(!config.is_admin("anyone@anywhere.example"));
@@ -239,6 +244,7 @@ mod tests {
         // Simulate env overrides via figment's tuple provider
         // to verify all fields are overridable.
         let config: AppConfig = Figment::new()
+            .merge(("affiliation", "PEPS VBC"))
             .merge(("host", "127.0.0.1"))
             .merge(("port", 8080u16))
             .merge(("imap_host", "mail.example.com"))
@@ -254,6 +260,7 @@ mod tests {
             .expect("overrides should load");
 
         assert_eq!(config.host, "127.0.0.1");
+        assert_eq!(config.affiliation.as_deref(), Some("PEPS VBC"));
         assert_eq!(config.port, 8080);
         assert_eq!(config.imap_host.as_deref(), Some("mail.example.com"));
         assert_eq!(config.imap_port, 143);

@@ -80,6 +80,7 @@ mod tests {
             allow_any_sender: false,
             allowed_email_domains: None,
             login_default_domain: None,
+            affiliation: None,
             admin_emails: None,
         })
     }

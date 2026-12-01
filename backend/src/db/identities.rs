@@ -200,6 +200,33 @@ pub fn has_identities(conn: &Connection) -> Result<bool, String> {
     Ok(count > 0)
 }
 
+/// Initialize the login identity, preserving existing names, signatures and defaults.
+pub fn initialize_login_identity(
+    conn: &Connection,
+    email: &str,
+    display_name: &str,
+) -> Result<(), String> {
+    if !has_identities(conn)? {
+        create_identity(
+            conn,
+            &CreateIdentity {
+                email: email.to_string(),
+                display_name: display_name.to_string(),
+                signature_html: String::new(),
+                is_default: true,
+            },
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE identities SET display_name = ?1, updated_at = datetime('now')
+             WHERE email = ?2 COLLATE NOCASE AND trim(display_name) = ''",
+            params![display_name, email],
+        )
+        .map_err(|e| format!("Failed to initialize identity display name: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Clear the is_default flag on all identities.
 fn clear_default(conn: &Connection) -> Result<(), String> {
     conn.execute(
@@ -214,6 +241,51 @@ fn clear_default(conn: &Connection) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::db::pool::open_test_db;
+
+    #[test]
+    fn login_initializes_names_without_overwriting_user_settings() {
+        let conn = open_test_db();
+        let email = "joao@pepsvbc.ch";
+        initialize_login_identity(&conn, email, "Joao | PEPS VBC").unwrap();
+        let identity = get_default_identity(&conn).unwrap().unwrap();
+        assert_eq!(identity.display_name, "Joao | PEPS VBC");
+
+        // Existing blank names receive the default without changing other fields.
+        update_identity(
+            &conn,
+            identity.id,
+            &UpdateIdentity {
+                display_name: Some(String::new()),
+                signature_html: Some("<p>Thanks</p>".into()),
+                email: None,
+                is_default: None,
+            },
+        )
+        .unwrap();
+        initialize_login_identity(&conn, "JOAO@PEPSVBC.CH", "Joao | PEPS VBC").unwrap();
+        let identity = get_identity(&conn, identity.id).unwrap().unwrap();
+        assert_eq!(identity.display_name, "Joao | PEPS VBC");
+        assert_eq!(identity.signature_html, "<p>Thanks</p>");
+        assert!(identity.is_default);
+
+        update_identity(
+            &conn,
+            identity.id,
+            &UpdateIdentity {
+                display_name: Some("João Silva".into()),
+                signature_html: None,
+                email: None,
+                is_default: None,
+            },
+        )
+        .unwrap();
+        initialize_login_identity(&conn, email, "Joao | New affiliation").unwrap();
+        assert_eq!(
+            get_identity(&conn, identity.id).unwrap().unwrap().display_name,
+            "João Silva"
+        );
+        assert_eq!(list_identities(&conn).unwrap().len(), 1);
+    }
 
     #[test]
     fn test_create_and_list_identities() {

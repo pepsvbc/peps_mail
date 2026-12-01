@@ -51,6 +51,7 @@ mod tests {
             allow_any_sender: false,
             allowed_email_domains: None,
             login_default_domain: None,
+            affiliation: None,
             admin_emails: None,
         });
         let store = Arc::new(SessionStore::new(Duration::from_secs(3600)));

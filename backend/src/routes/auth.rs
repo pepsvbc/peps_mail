@@ -323,22 +323,13 @@ pub async fn login(
             }
 
             if let Ok(conn) = db::pool::open_user_db(&config.data_dir, &user_hash) {
-                match db::identities::has_identities(&conn) {
-                    Ok(false) => {
-                        let default_identity = db::identities::CreateIdentity {
-                            email: body.email.clone(),
-                            display_name: String::new(),
-                            signature_html: String::new(),
-                            is_default: true,
-                        };
-                        if let Err(e) = db::identities::create_identity(&conn, &default_identity) {
-                            tracing::warn!(error = %e, "Failed to auto-create default identity");
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "Failed to check for existing identities");
-                    }
-                    _ => {}
+                let display_name = super::identities::default_display_name(&config, &body.email);
+                if let Err(e) = db::identities::initialize_login_identity(
+                    &conn,
+                    &body.email,
+                    &display_name,
+                ) {
+                    tracing::warn!(error = %e, "Failed to initialize login identity");
                 }
             }
 
@@ -801,6 +792,7 @@ mod tests {
             let mut config = test_config(&data_dir);
             config.allowed_email_domains = Some("tnq.ch".into());
             config.admin_emails = Some("admin@tnq.ch".into());
+            config.affiliation = Some("PEPS VBC".into());
             let (port, imap) = accepting_imap_for(Some("admin@tnq.ch")).await;
             config.imap_port = port;
             let store = test_store();
@@ -818,6 +810,13 @@ mod tests {
             let accounts = store.get_browser_accounts(&browser);
             assert_eq!(accounts[0].email, "admin@tnq.ch");
             assert_eq!(accounts[0].user_hash, user_data::hash_email("admin@tnq.ch"));
+            let conn = db::pool::open_user_db(
+                data_dir.path().to_str().unwrap(),
+                &accounts[0].user_hash,
+            )
+            .unwrap();
+            let identity = db::identities::get_default_identity(&conn).unwrap().unwrap();
+            assert_eq!(identity.display_name, "Admin | PEPS VBC");
             imap.await.unwrap();
         }
     }
