@@ -4,8 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminSettings } from "../AdminSettings";
 import { apiGet, apiPost } from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
+import { toast } from "sonner";
 import { useLanguageStore } from "@/lib/i18n";
 
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/api", () => ({ apiGet: vi.fn(), apiPost: vi.fn(), apiPut: vi.fn() }));
 let recoveryEnabled = true;
 function mount() {
@@ -29,16 +31,46 @@ describe("user management", () => {
     await screen.findByText("2 users");
     fireEvent.click(screen.getByRole("button", { name: "Add user" }));
     const dialog = await screen.findByRole("dialog", { name: "Add user" });
-    const option = within(dialog).getByRole("checkbox");
+    const option = within(dialog).getByRole("checkbox", { name: /Forward incoming mail/ });
     expect((option as HTMLInputElement).checked).toBe(false);
     fireEvent.change(within(dialog).getByLabelText("Mailbox address"), { target: { value: "new" } });
     fireEvent.change(within(dialog).getByLabelText("Personal email"), { target: { value: "personal@example.org" } });
     fireEvent.click(option);
     fireEvent.click(within(dialog).getByRole("button", { name: "Create user and send invitation" }));
     await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", {
-      email: "new@example.com", personal_email: "personal@example.org", forward_to_personal: true, language: "en",
+      email: "new@example.com", personal_email: "personal@example.org", forward_to_personal: true, send_invitation: true, language: "en",
     }));
   });
+  it.each([false, true])("creates without email and reports forwarding failure=%s accurately", async (failedForwarding) => {
+    vi.mocked(apiPost).mockResolvedValue({ ok: true, invitation_sent: false, forwarding_configured: !failedForwarding });
+    mount();
+    await screen.findByText("2 users");
+    fireEvent.click(screen.getByRole("button", { name: "Add user" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add user" });
+    fireEvent.change(within(dialog).getByLabelText("Mailbox address"), { target: { value: "new" } });
+    fireEvent.change(within(dialog).getByLabelText("Personal email"), { target: { value: "personal@example.org" } });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Forward incoming mail/ }));
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: /Send invitation now/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create user" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", {
+      email: "new@example.com", personal_email: "personal@example.org", forward_to_personal: true, send_invitation: false, language: "en",
+    }));
+    await waitFor(() => failedForwarding
+      ? expect(toast.warning).toHaveBeenCalledWith("Mailbox created without sending email, but forwarding could not be confirmed. Open Manage user to check it.", { duration: 12_000 })
+      : expect(toast.success).toHaveBeenCalledWith("Mailbox created without sending email"));
+  });
+
+  it.each([false, true])("sends a saved user's invitation later and handles failure=%s", async (failure) => {
+    const get = vi.mocked(apiGet).getMockImplementation()!;
+    vi.mocked(apiGet).mockImplementation(async (...args) => ({ ...await get(...args) as object, onboarding_pending: true }));
+    if (failure) vi.mocked(apiPost).mockRejectedValue(new Error("Email delivery failed"));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage alice@example.com" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Send invitation" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/invitations", { email: "alice@example.com", language: "en" }));
+    expect(await screen.findByText(failure ? "Email delivery failed" : "Invitation sent. It expires in 24 hours.")).toBeTruthy();
+  });
+
   it("searches users and opens mailbox controls in a dialog", async () => {
     mount();
     await screen.findByRole("button", { name: "Manage alice@example.com" });
@@ -61,7 +93,7 @@ describe("user management", () => {
     fireEvent.change(within(dialog).getByLabelText("Mailbox address"), { target: { value: "new" } });
     fireEvent.change(within(dialog).getByLabelText("Personal email"), { target: { value: "personal@elsewhere.org" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create user and send invitation" }));
-    await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", { email: "new@example.com", personal_email: "personal@elsewhere.org", language: "en", forward_to_personal: false }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", { email: "new@example.com", personal_email: "personal@elsewhere.org", language: "en", send_invitation: true, forward_to_personal: false }));
     if (failure) {
       expect((await within(dialog).findByRole("alert")).textContent).toContain("already exists");
       expect((within(dialog).getByLabelText("Mailbox address") as HTMLInputElement).value).toBe("new");
@@ -117,14 +149,23 @@ describe("user management", () => {
     fireEvent.change(within(dialog).getByLabelText("Mailbox address"), { target: { value: "New.Name" } });
     fireEvent.change(within(dialog).getByLabelText("Personal email"), { target: { value: "personal@elsewhere.org" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Create user and send invitation" }));
-    await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", { email: "new.name@tnq.test", personal_email: "personal@elsewhere.org", language: "en", forward_to_personal: false }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", { email: "new.name@tnq.test", personal_email: "personal@elsewhere.org", language: "en", send_invitation: true, forward_to_personal: false }));
   });
 
-  it("explains unavailable email delivery while retaining mailbox management", async () => {
+  it("allows preparation before email delivery is configured", async () => {
     recoveryEnabled = false;
     mount();
     await screen.findByText(/Welcome emails are not configured yet/);
-    expect((screen.getByRole("button", { name: "Add user" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Add user" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Add user" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add user" });
+    const invitation = within(dialog).getByRole("checkbox", { name: /Send invitation now/ }) as HTMLInputElement;
+    expect(invitation.disabled).toBe(true);
+    expect(invitation.checked).toBe(false);
+    fireEvent.change(within(dialog).getByLabelText("Mailbox address"), { target: { value: "new" } });
+    fireEvent.change(within(dialog).getByLabelText("Personal email"), { target: { value: "personal@example.org" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create user" }));
+    await waitFor(() => expect(apiPost).toHaveBeenCalledWith("/integrations/franklymail/mailboxes", expect.objectContaining({ send_invitation: false })));
     expect(screen.getByRole("button", { name: "Manage bob@example.com" })).toBeTruthy();
   });
 
@@ -193,7 +234,7 @@ describe("user management", () => {
     fireEvent.change(within(dialog).getByLabelText("Adresse e-mail personnelle"), { target: { value: "personal@example.org" } });
     fireEvent.submit(within(dialog).getByLabelText("Adresse e-mail personnelle").closest("form")!);
     await waitFor(() => expect(apiPost).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/mailboxes", {
-      email: "new@example.com", personal_email: "personal@example.org", language: "fr", forward_to_personal: false,
+      email: "new@example.com", personal_email: "personal@example.org", language: "fr", send_invitation: true, forward_to_personal: false,
     }));
   });
 });

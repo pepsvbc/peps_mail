@@ -33,13 +33,14 @@ function UserDialog({ title, description, onClose, busy = false, children }: {
   </Dialog.Root>;
 }
 
-function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; addresses: string[]; onClose: () => void }) {
+function AddUserDialog({ domains, addresses, recoveryEnabled, onClose }: { domains: string[]; addresses: string[]; recoveryEnabled: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const create = useFranklyMutation("/mailboxes");
   const [name, setName] = useState("");
   const [domain, setDomain] = useState(domains[0] ?? "");
   const [personal, setPersonal] = useState("");
   const [forwardToPersonal, setForwardToPersonal] = useState(false);
+  const [sendInvitation, setSendInvitation] = useState(recoveryEnabled);
   const localPart = name.trim().toLowerCase();
   const email = `${localPart}@${domain}`;
   const validName = localPart.length > 0 && localPart.length <= 64 && email.length <= 254
@@ -51,9 +52,9 @@ function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; add
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!canCreate) return;
-    create.mutate({ email, personal_email: personal.trim(), forward_to_personal: forwardToPersonal }, { onSuccess: onClose });
+    create.mutate({ email, personal_email: personal.trim(), forward_to_personal: forwardToPersonal, send_invitation: sendInvitation && recoveryEnabled }, { onSuccess: onClose });
   }
-  return <UserDialog title={t("Add user")} description={t("Create a mailbox and invite its owner to choose a password.")} onClose={onClose} busy={create.isPending}>
+  return <UserDialog title={t("Add user")} description={t("Create a mailbox and invite its owner now or later.")} onClose={onClose} busy={create.isPending}>
     <form onSubmit={submit} className="space-y-5">
       <div className="space-y-2">
         <Label htmlFor="frankly-new-email">{t("Mailbox address")}</Label>
@@ -79,11 +80,17 @@ function AddUserDialog({ domains, addresses, onClose }: { domains: string[]; add
           <span className="mt-1 block text-muted-foreground">{t("Keep a copy in the club mailbox. The user can turn forwarding off after signing in.")}</span>
         </span>
       </label>
+      <label className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm">
+        <input type="checkbox" className="mt-1" checked={sendInvitation && recoveryEnabled} disabled={create.isPending || !recoveryEnabled} onChange={(e) => setSendInvitation(e.target.checked)} />
+        <span><span className="block font-medium">{t("Send invitation now")}</span>
+          <span className="mt-1 block text-muted-foreground">{t("Leave unchecked to create the mailbox without sending email. Later, open Manage user and select Send invitation.")}</span>
+        </span>
+      </label>
       <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">{t("The user chooses their own password through a link valid for 24 hours.")}</p>
       {create.error && <p role="alert" className="text-sm text-destructive">{create.error.message}</p>}
       <div className="flex flex-col-reverse justify-end gap-2 border-t border-border pt-4 sm:flex-row">
         <Button className="w-full sm:w-auto" type="button" variant="outline" onClick={onClose} disabled={create.isPending}>{t("Cancel")}</Button>
-        <Button className="h-auto min-h-9 w-full whitespace-normal sm:w-auto" disabled={!canCreate}>{create.isPending ? <><Loader2 className="size-4 animate-spin" aria-hidden />{t("Creating...")}</> : <><Plus className="size-4" aria-hidden />{t("Create user and send invitation")}</>}</Button>
+        <Button className="h-auto min-h-9 w-full whitespace-normal sm:w-auto" disabled={!canCreate}>{create.isPending ? <><Loader2 className="size-4 animate-spin" aria-hidden />{t("Creating...")}</> : <><Plus className="size-4" aria-hidden />{t(sendInvitation && recoveryEnabled ? "Create user and send invitation" : "Create user")}</>}</Button>
       </div>
     </form>
   </UserDialog>;
@@ -138,7 +145,7 @@ export function AdminSettings() {
           <h1 className="text-lg font-semibold">{t("Users")}</h1>
           <p className="mt-0.5 text-sm text-muted-foreground">{t("Manage mailboxes, password recovery and forwarding.")}</p>
         </div>
-        <Button variant="outline" size="sm" disabled={!recoveryEnabled || !mailboxes.data?.domains.length || mailboxes.isError} onClick={() => setAdding(true)}><Plus className="size-4" aria-hidden />{t("Add user")}</Button>
+        <Button variant="outline" size="sm" disabled={!mailboxes.data?.domains.length || mailboxes.isError} onClick={() => setAdding(true)}><Plus className="size-4" aria-hidden />{t("Add user")}</Button>
       </div>
     </div>
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
@@ -150,7 +157,7 @@ export function AdminSettings() {
           </div>
           {mailboxes.error && <p role="alert" className="text-sm text-destructive">{mailboxes.error.message}</p>}
           {mailboxes.data && <>
-            {!recoveryEnabled && <p role="status" className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">{t("Welcome emails are not configured yet. User creation and password invitations will be available once email delivery is set up.")}</p>}
+            {!recoveryEnabled && <p role="status" className="rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground">{t("Welcome emails are not configured yet. You can create users now and send invitations once email delivery is set up.")}</p>}
             <section aria-label={t("User mailboxes")} className="space-y-2">
               <h2 className="text-sm font-medium">{t(users.length === 1 ? "{count} user" : "{count} users", { count: users.length })}</h2>
               {filtered.length ? <ul className="space-y-2">{filtered.map((user) => <li key={user.id} className="overflow-hidden rounded-lg border border-border">
@@ -162,14 +169,14 @@ export function AdminSettings() {
               </li>)}</ul> : <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center">
                 <Users className="mx-auto mb-3 size-8 text-muted-foreground" aria-hidden />
                 <p className="text-sm font-medium">{t(query.trim() ? "No users match your search." : "No users yet.")}</p>
-                <p className="mt-1 text-xs text-muted-foreground">{t(query.trim() ? "Try another mailbox address." : "Add your first user to send them a welcome invitation.")}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{t(query.trim() ? "Try another mailbox address." : "Add your first user and choose when to send their invitation.")}</p>
               </div>}
             </section>
           </>}
         </>}
       </div>
     </div>
-    {adding && mailboxes.data && <AddUserDialog domains={mailboxes.data.domains} addresses={users.map((user) => user.address)} onClose={() => setAdding(false)} />}
+    {adding && mailboxes.data && <AddUserDialog recoveryEnabled={recoveryEnabled} domains={mailboxes.data.domains} addresses={users.map((user) => user.address)} onClose={() => setAdding(false)} />}
     {selected && <ManageUserDialog key={selected.id} user={selected} recoveryEnabled={recoveryEnabled} onClose={() => setSelected(null)} />}
   </div>;
 }

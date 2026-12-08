@@ -6,6 +6,7 @@ import { useTranslation, useLanguageStore } from "@/lib/i18n";
 
 import { useCallback, type MouseEvent } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   Mail,
   Settings,
@@ -16,6 +17,7 @@ import {
   Users,
   Mails,
   Volleyball,
+  CircleHelp,
 } from "lucide-react";
 import { Tooltip } from "radix-ui";
 import { apiPost } from "@/lib/api";
@@ -209,6 +211,20 @@ export function NavRail() {
 
         {/* Bottom actions */}
         <div className="flex flex-col items-center gap-1">
+          <Tooltip.Root>
+            <Tooltip.Trigger asChild>
+              <Link href="/help" target="_blank" rel="noopener noreferrer" aria-label={t("Email setup")}
+                className="relative flex size-10 items-center justify-center rounded-lg text-sidebar-foreground/70 transition-colors hover:bg-sidebar-foreground/10 hover:text-sidebar-foreground">
+                <CircleHelp className="size-5" aria-hidden="true" />
+              </Link>
+            </Tooltip.Trigger>
+            <Tooltip.Portal>
+              <Tooltip.Content side="right" sideOffset={8}
+                className="rounded-md border border-border bg-popover px-2.5 py-1.5 text-xs font-medium text-popover-foreground shadow-md animate-in fade-in-0 zoom-in-95">
+                {t("Email setup")}
+              </Tooltip.Content>
+            </Tooltip.Portal>
+          </Tooltip.Root>
           <NavButton
             icon={<Settings className="size-5" />}
             label={t("Settings")}

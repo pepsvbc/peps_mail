@@ -99,6 +99,7 @@ async fn non_admin_cannot_read_or_mutate_provider_settings() {
     let router = app(&temp, true, store);
     for (method, path, body) in [
         ("GET", "/mailboxes", ""),
+        ("POST", "/invitations", r#"{"email":"member@example.com"}"#),
         ("GET", "/settings?email=admin@example.com", ""),
         (
             "POST",
@@ -354,5 +355,27 @@ async fn delete_mailbox_requires_authentication_and_csrf() {
                 StatusCode::UNAUTHORIZED
             }
         );
+    }
+}
+
+#[tokio::test]
+async fn invitations_require_authentication_and_csrf() {
+    let temp = TempDir::new().unwrap();
+    let store = test_store();
+    let (browser, account, token) = setup_test_account(&store, "admin@example.com");
+    let router = app(&temp, true, store);
+    for authenticated in [false, true] {
+        let mut request = Request::builder().method("POST")
+            .uri("/api/integrations/franklymail/invitations")
+            .header("content-type", "application/json");
+        if authenticated {
+            for (name, value) in auth_headers(&browser, &account, &token) {
+                request = request.header(name, value);
+            }
+        } else {
+            request = request.header("x-requested-with", "XMLHttpRequest");
+        }
+        let response = router.clone().oneshot(request.body(Body::from(r#"{"email":"member@example.com"}"#)).unwrap()).await.unwrap();
+        assert_eq!(response.status(), if authenticated { StatusCode::FORBIDDEN } else { StatusCode::UNAUTHORIZED });
     }
 }

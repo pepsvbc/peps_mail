@@ -16,6 +16,8 @@ services:
       - IMAP_PORT=${IMAP_PORT:-993}
       - SMTP_HOST=${SMTP_HOST:?Set SMTP_HOST in .env}
       - SMTP_PORT=${SMTP_PORT:-587}
+      - SETUP_IMAP_HOST=${SETUP_IMAP_HOST:-}
+      - SETUP_SMTP_HOST=${SETUP_SMTP_HOST:-}
       - TLS_ENABLED=${TLS_ENABLED:-true}
       - RUST_LOG=${RUST_LOG:-info,tantivy=warn,async_imap=warn}
       - SESSION_TIMEOUT_HOURS=${SESSION_TIMEOUT_HOURS:-24}

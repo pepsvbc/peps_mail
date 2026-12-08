@@ -47,6 +47,43 @@ async fn setup_settings_are_public_and_expose_only_connection_details() {
 }
 
 #[tokio::test]
+async fn setup_overrides_apply_to_the_guide_and_profile_with_independent_fallbacks() {
+    let static_dir = setup_static_dir();
+    let data_dir = TempDir::new().unwrap();
+    let config = (*test_config_with_smtp(
+        static_dir.path().to_str().unwrap(),
+        data_dir.path().to_str().unwrap(),
+    )).clone();
+
+    for (imap, smtp, expected_imap, expected_smtp) in [
+        (Some(" mx.pepsvbc.ch "), Some("mx.pepsvbc.ch"), "mx.pepsvbc.ch", "mx.pepsvbc.ch"),
+        (Some("mx.pepsvbc.ch"), None, "mx.pepsvbc.ch", "smtp.example.com"),
+        (Some(""), Some("mx.pepsvbc.ch"), "imap.example.com", "mx.pepsvbc.ch"),
+        (Some("  "), Some(""), "imap.example.com", "smtp.example.com"),
+    ] {
+        let mut config = config.clone();
+        config.setup_imap_host = imap.map(str::to_string);
+        config.setup_smtp_host = smtp.map(str::to_string);
+        let app = setup_router(config);
+        let response = public_get(app.clone(), "/api/setup").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["imap"]["host"], expected_imap);
+        assert_eq!(json["smtp"]["host"], expected_smtp);
+        assert_eq!(json["imap"]["port"], 993);
+        assert_eq!(json["smtp"]["port"], 587);
+
+        let response = public_get(app, "/api/setup/apple.mobileconfig").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let xml = std::str::from_utf8(&body).unwrap();
+        assert!(xml.contains(&format!("<key>IncomingMailServerHostName</key><string>{expected_imap}</string>")));
+        assert!(xml.contains(&format!("<key>OutgoingMailServerHostName</key><string>{expected_smtp}</string>")));
+    }
+}
+
+#[tokio::test]
 async fn setup_settings_and_download_support_base_path_and_smtp_tls_port() {
     let static_dir = setup_static_dir();
     let data_dir = TempDir::new().unwrap();
@@ -234,7 +271,7 @@ async fn setup_endpoints_reject_missing_or_insecure_configuration() {
     ))
     .clone();
 
-    for invalid_case in 0..8 {
+    for invalid_case in 0..10 {
         let mut config = config.clone();
         match invalid_case {
             0 => config.imap_host = None,
@@ -245,6 +282,8 @@ async fn setup_endpoints_reject_missing_or_insecure_configuration() {
             5 => config.imap_port = 0,
             6 => config.smtp_port = 0,
             7 => config.imap_host = Some("imap\u{ffff}.example.com".into()),
+            8 => config.setup_imap_host = Some("mx\0.example.com".into()),
+            9 => config.setup_smtp_host = Some("mx\u{ffff}.example.com".into()),
             _ => unreachable!(),
         }
         let app = setup_router(config);

@@ -33,6 +33,14 @@ pub struct AppConfig {
     #[serde(default = "default_smtp_port")]
     pub smtp_port: u16,
 
+    /// Optional IMAP hostname shown in device setup; defaults to `imap_host`.
+    #[serde(default)]
+    pub setup_imap_host: Option<String>,
+
+    /// Optional SMTP hostname shown in device setup; defaults to `smtp_host`.
+    #[serde(default)]
+    pub setup_smtp_host: Option<String>,
+
     /// Whether TLS is enabled for mail connections.
     #[serde(default = "default_tls_enabled")]
     pub tls_enabled: bool,
@@ -208,6 +216,8 @@ mod tests {
         assert_eq!(config.imap_port, 993);
         assert!(config.smtp_host.is_none());
         assert_eq!(config.smtp_port, 587);
+        assert!(config.setup_imap_host.is_none());
+        assert!(config.setup_smtp_host.is_none());
         assert!(config.tls_enabled);
         assert_eq!(config.data_dir, "/data");
         assert_eq!(config.session_timeout_hours, 24);
@@ -251,6 +261,8 @@ mod tests {
             .merge(("imap_port", 143u16))
             .merge(("smtp_host", "smtp.example.com"))
             .merge(("smtp_port", 465u16))
+            .merge(("setup_imap_host", "mx.example.com"))
+            .merge(("setup_smtp_host", "mx.example.com"))
             .merge(("tls_enabled", false))
             .merge(("data_dir", "/var/peps-mail"))
             .merge(("session_timeout_hours", 48u64))
@@ -266,6 +278,8 @@ mod tests {
         assert_eq!(config.imap_port, 143);
         assert_eq!(config.smtp_host.as_deref(), Some("smtp.example.com"));
         assert_eq!(config.smtp_port, 465);
+        assert_eq!(config.setup_imap_host.as_deref(), Some("mx.example.com"));
+        assert_eq!(config.setup_smtp_host.as_deref(), Some("mx.example.com"));
         assert!(!config.tls_enabled);
         assert_eq!(config.data_dir, "/var/peps-mail");
         assert_eq!(config.session_timeout_hours, 48);

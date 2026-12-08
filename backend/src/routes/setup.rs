@@ -48,12 +48,12 @@ fn settings(config: &AppConfig) -> Result<SetupSettings, AppError> {
 
     Ok(SetupSettings {
         imap: MailServerSettings {
-            host: configured_host(config.imap_host.as_deref())?,
+            host: setup_host(config.setup_imap_host.as_deref(), config.imap_host.as_deref())?,
             port: config.imap_port,
             security: "SSL/TLS",
         },
         smtp: MailServerSettings {
-            host: configured_host(config.smtp_host.as_deref())?,
+            host: setup_host(config.setup_smtp_host.as_deref(), config.smtp_host.as_deref())?,
             port: config.smtp_port,
             security: if config.smtp_port == 587 {
                 "STARTTLS"
@@ -70,6 +70,10 @@ fn settings(config: &AppConfig) -> Result<SetupSettings, AppError> {
                 .trim_end_matches('/')
         ),
     })
+}
+
+fn setup_host(override_host: Option<&str>, app_host: Option<&str>) -> Result<String, AppError> {
+    configured_host(override_host.filter(|host| !host.trim().is_empty()).or(app_host))
 }
 
 /// Public connection details only; no account or server-internal configuration.

@@ -154,6 +154,7 @@ pub fn router(config: config::Config, app: &AppConfig) -> Result<Router, AppErro
         .route("/settings", get(settings))
         .route("/forwarding", put(forwarding))
         .route("/recovery", post(admin_recovery))
+        .route("/invitations", post(send_invitation))
         .layer(GovernorLayer::new(signed_in.clone()))
         .layer(middleware::from_fn(admin_guard))
         .layer(middleware::from_fn(auth_guard));
@@ -431,6 +432,7 @@ async fn settings(
         "existing_rules": !original.trim().is_empty(),
         "externally_managed": script.managed_rules_present,
         "recovery_email": i.storage.recovery(&email)?,
+        "onboarding_pending": i.storage.onboarding_pending(&email)?,
         "protected": is_other_admin(&i, &s.email, &email),
     })))
 }
@@ -550,8 +552,11 @@ async fn deliver(
         email: i.config.smtp_username.clone(),
         password: i.config.smtp_password.clone(),
     };
+    let address: lettre::Address = i.config.mail_from.trim().parse().map_err(|_| ())?;
+    let name = crate::routes::identities::default_display_name(app, &i.config.mail_from);
+    let from = lettre::message::Mailbox::new(Some(name), address).to_string();
     let message = SendableMessage {
-        from: i.config.mail_from.clone(),
+        from,
         to: vec![destination.into()],
         cc: vec![],
         bcc: vec![],
@@ -641,9 +646,24 @@ async fn notify(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Invitation {
+struct CreateMailbox {
+    #[serde(default = "send_invitation_by_default")]
+    send_invitation: bool,
     #[serde(default)]
     forward_to_personal: bool,
+    #[serde(default)]
+    language: Language,
+    email: String,
+    personal_email: String,
+}
+// Preserve immediate invitations for existing API clients.
+fn send_invitation_by_default() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Invitation {
     #[serde(default)]
     language: Language,
     email: String,
@@ -702,7 +722,7 @@ async fn create_mailbox(
     Extension(app): Extension<Arc<AppConfig>>,
     Extension(s): Extension<SessionState>,
     Extension(smtp): Extension<Arc<dyn SmtpClient>>,
-    Json(body): Json<Invitation>,
+    Json(body): Json<CreateMailbox>,
 ) -> Result<Json<Value>, AppError> {
     let requested = body.email.clone();
     let result = create_mailbox_inner(&i, &app, &s, smtp.as_ref(), body).await;
@@ -714,9 +734,11 @@ async fn create_mailbox_inner(
     app: &AppConfig,
     s: &SessionState,
     smtp: &dyn SmtpClient,
-    body: Invitation,
+    body: CreateMailbox,
 ) -> Result<Json<Value>, AppError> {
-    recovery_enabled(i)?;
+    if body.send_invitation {
+        recovery_enabled(i)?;
+    }
     let email = target(i, app, &body.email)?;
     // Creating a listed administrator's address would hand its recovery, and
     // so its administrator rights, to whoever creates it.
@@ -739,7 +761,13 @@ async fn create_mailbox_inner(
         wipe_local_data(&app.data_dir, [email.as_str(), body.email.trim()]).await;
         i.client.create_mailbox(&email).await?;
         i.storage.start_onboarding(&email)?;
-        let assigned = assign_recovery(i, &email, &personal, true)?;
+        let assigned = if body.send_invitation {
+            Some(assign_recovery(i, &email, &personal, true)?)
+        } else {
+            // Save the owner without issuing a link or starting its expiry/cooldown.
+            i.storage.set_recovery(&email, &personal)?;
+            None
+        };
         let forwarding_configured = if body.forward_to_personal {
             let result = onboarding::enable_initial_forwarding(i, &email, &personal).await;
             audit(&s.email, "forwarding.configure_initial", &email, &result);
@@ -749,11 +777,68 @@ async fn create_mailbox_inner(
         };
         (assigned, forwarding_configured)
     };
-    // A leftover address from a former mailbox is told it no longer applies.
-    if let Some(Some(old)) = &assigned.changed_from {
-        notify(i, app, smtp, &emails::Notice::RecoveryChanged, &email, std::slice::from_ref(old), body.language).await;
+    if let Some(assigned) = assigned {
+        // A leftover address from a former mailbox is told it no longer applies.
+        if let Some(Some(old)) = &assigned.changed_from {
+            notify(i, app, smtp, &emails::Notice::RecoveryChanged, &email, std::slice::from_ref(old), body.language).await;
+        }
+        let token = assigned.token()?;
+        send_link(i, app, smtp, LinkEmail {
+            mailbox: &email,
+            destination: &personal,
+            token: &token,
+            welcome: true,
+            language: body.language,
+        }).await?;
+        audit_event(&s.email, "invite.send", &email, "success");
     }
-    let token = assigned.token()?;
+    let mut response = json!({"ok":true,"invitation_sent":body.send_invitation});
+    if let Some(configured) = forwarding_configured {
+        response["forwarding_configured"] = json!(configured);
+    }
+    Ok(Json(response))
+}
+
+/// Send a fresh welcome link to the owner saved during mailbox preparation.
+async fn send_invitation(
+    Extension(i): Extension<Arc<Integration>>,
+    Extension(app): Extension<Arc<AppConfig>>,
+    Extension(s): Extension<SessionState>,
+    Extension(smtp): Extension<Arc<dyn SmtpClient>>,
+    Json(body): Json<Target>,
+) -> Result<Json<Value>, AppError> {
+    let requested = body.email.clone();
+    let result = send_invitation_inner(&i, &app, &s, smtp.as_ref(), body).await;
+    audit(&s.email, "invite.send", &requested, &result);
+    result
+}
+
+async fn send_invitation_inner(
+    i: &Integration,
+    app: &AppConfig,
+    s: &SessionState,
+    smtp: &dyn SmtpClient,
+    body: Target,
+) -> Result<Json<Value>, AppError> {
+    recovery_enabled(i)?;
+    let email = target(i, app, &body.email)?;
+    not_other_admin(i, &s.email, &email)?;
+    let (personal, token) = {
+        let _lock = i.lock(&email).await;
+        i.client.mailbox(&email).await?;
+        if !i.storage.onboarding_pending(&email)? {
+            return Err(AppError::BadRequest(
+                "This user has completed setup. Send a password recovery link instead.".into(),
+            ));
+        }
+        let personal = i.storage.recovery(&email)?.ok_or_else(|| {
+            AppError::BadRequest("This mailbox has no personal recovery address".into())
+        })?;
+        let token = i.storage.issue_welcome(&email, &personal)?.ok_or_else(|| {
+            AppError::BadRequest("Please wait one minute before requesting another email".into())
+        })?;
+        (personal, token)
+    };
     send_link(i, app, smtp, LinkEmail {
         mailbox: &email,
         destination: &personal,
@@ -761,12 +846,7 @@ async fn create_mailbox_inner(
         welcome: true,
         language: body.language,
     }).await?;
-    audit_event(&s.email, "invite.send", &email, "success");
-    let mut response = json!({"ok":true});
-    if let Some(configured) = forwarding_configured {
-        response["forwarding_configured"] = json!(configured);
-    }
-    Ok(Json(response))
+    Ok(Json(json!({"ok":true,"invitation_sent":true})))
 }
 
 async fn admin_recovery(

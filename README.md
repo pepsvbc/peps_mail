@@ -38,9 +38,10 @@ Configure these in your private `.env`:
 | --- | --- |
 | `IMAP_HOST`, `IMAP_PORT` | Incoming mail server |
 | `SMTP_HOST`, `SMTP_PORT` | Outgoing mail server |
+| `SETUP_IMAP_HOST`, `SETUP_SMTP_HOST` | Optional hostnames for the device setup guide and Apple profile only (e.g. `mx.pepsvbc.ch`). Empty values use the app's mail servers. Ports and TLS settings are shared with the app. Custom hostnames must serve a valid TLS certificate for that name. |
 | `ALLOWED_EMAIL_DOMAINS` | Domains allowed to sign in, e.g. `pepsvbc.ch` |
 | `LOGIN_DEFAULT_DOMAIN` | Optional domain for short logins such as `admin`; defaults to the sole allowed domain |
-| `AFFILIATION` | Optional organization in default sender names: `AFFILIATION="PEPS VBC"` makes `user@example.com` display as `User - PEPS VBC`. Existing empty names are filled at sign-in; custom names are preserved. |
+| `AFFILIATION` | Optional organization in default sender names: `AFFILIATION="PEPS VBC"` makes `user@example.com` display as `User - PEPS VBC`. Existing empty names are filled at sign-in; custom names are preserved. Automated FranklyMail emails use the same naming rule for their sender. |
 | `ADMIN_EMAILS` | Mailboxes allowed to manage shared distribution lists |
 | `FRANKLYMAIL_ADMIN_EMAILS` | Mailboxes allowed to administer FranklyMail users (separate on purpose; see below) |
 
@@ -71,7 +72,9 @@ This separate module is disabled by default. The standard mail client works with
 
 Admins can create a mailbox and register its owner’s personal email. The owner receives a one-time welcome link to choose a password, valid for **24 hours**. Password-reset links for existing mailboxes expire after **15 minutes**. Verify the personal address before entering it, since it grants password-reset access. Existing mailboxes can also receive reset links.
 
-When creating a user, admins can optionally forward incoming mail to that personal address while keeping a copy in the club mailbox. The first webmail sign-in shows the current forwarding status, a control to turn it off, and a link to phone/computer setup. Dismissal is saved per mailbox. Users can change their own forwarding later in **Settings → Automatic forwarding**. If initial forwarding cannot be confirmed, the invitation is still sent and the admin sees a warning to check the user’s settings.
+When creating a user, uncheck **Send invitation now** to prepare the mailbox without sending email. Later, open **Manage user → Send invitation** to send the welcome email to the saved personal address. The password link is generated when sending and remains valid for 24 hours. Mailboxes can also be prepared before email delivery is configured.
+
+When creating a user, admins can optionally forward incoming mail to that personal address while keeping a copy in the club mailbox. The first webmail sign-in shows the current forwarding status, a control to turn it off, and a link to phone/computer setup. Dismissal is saved per mailbox. Users can change their own forwarding later in **Settings → Automatic forwarding**. If initial forwarding cannot be confirmed, the mailbox is still created, the invitation follows the selected send option, and the admin sees a warning to check the user’s settings.
 
 The distribution-list **Share with** picker suggests current club mailbox accounts, including users who have not signed in yet. Only list administrators can read this directory; it excludes personal recovery addresses and domains outside the configured club domains. Without FranklyMail, suggestions use accounts that have signed in to this server.
 

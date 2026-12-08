@@ -19,6 +19,9 @@ describe("mail localization", () => {
   it("translates special folder labels without changing custom names or IMAP destinations", () => {
     expect(formatFolderName("INBOX")).toBe("Boîte de réception");
     expect(formatFolderName("[Gmail]/Sent Mail")).toBe("Envoyés");
+    expect(formatFolderName("Sent Items")).toBe("Envoyés");
+    expect(formatFolderName("Junk Mail")).toBe("Indésirables");
+    expect(formatFolderName("Deleted Items")).toBe("Corbeille");
     expect(formatFolderName("Team archive")).toBe("Team archive");
     expect(findJunkFolder([{
       name: "Spam", attributes: ["\\Junk"], delimiter: "/",

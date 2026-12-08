@@ -15,6 +15,7 @@ export interface Settings {
   existing_rules: boolean;
   externally_managed: boolean;
   recovery_email: string | null;
+  onboarding_pending?: boolean;
   /** Another FranklyMail administrator's mailbox: read-only here. */
   protected?: boolean;
 }
@@ -56,14 +57,15 @@ export function useFranklyMutation(path: string, method: "POST" | "PUT" = "POST"
   return useMutation({
     mutationFn: (body: Record<string, unknown>) => {
       const localized = { ...body, language: getLanguage() };
-      return method === "PUT" ? apiPut<{ forwarding_configured?: boolean }>(`${ROOT}${path}`, localized) : apiPost<{ forwarding_configured?: boolean }>(`${ROOT}${path}`, localized);
+      return method === "PUT" ? apiPut<{ forwarding_configured?: boolean; invitation_sent?: boolean }>(`${ROOT}${path}`, localized) : apiPost<{ forwarding_configured?: boolean; invitation_sent?: boolean }>(`${ROOT}${path}`, localized);
     },
     // Refetching may remount the mailbox editor; keep the outcome visible.
-    onSuccess: (result) => {
+    onSuccess: (result, body) => {
+      const invitationSent = result.invitation_sent ?? body.send_invitation !== false;
       if (result.forwarding_configured === false) {
-        toast.warning(translate("Mailbox created and invitation sent, but forwarding could not be confirmed. Open Manage user to check it."), { duration: 12_000 });
+        toast.warning(translate(invitationSent ? "Mailbox created and invitation sent, but forwarding could not be confirmed. Open Manage user to check it." : "Mailbox created without sending email, but forwarding could not be confirmed. Open Manage user to check it."), { duration: 12_000 });
       } else {
-        toast.success(translate(path === "/forwarding" ? "Forwarding saved on FranklyMail" : path === "/mailboxes" ? "Mailbox created and welcome email sent" : "Password link sent"));
+        toast.success(translate(path === "/forwarding" ? "Forwarding saved on FranklyMail" : path === "/mailboxes" ? (invitationSent ? "Mailbox created and welcome email sent" : "Mailbox created without sending email") : path === "/invitations" ? "Invitation sent. It expires in 24 hours." : "Password link sent"));
       }
     },
     onError: (error) => toast.error(error.message),

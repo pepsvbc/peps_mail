@@ -5,6 +5,7 @@ import type { Folder } from "@/types/folder";
 const folder = (name: string, attributes: string[] = [], delimiter: string | null = "/"): Folder => ({ name, attributes, delimiter, is_subscribed: true, total_count: 0, unread_count: 0 });
 describe("Junk destination", () => {
   it("uses the real Spam folder instead of inventing Junk", () => expect(findJunkFolder([folder("INBOX"), folder("Spam")])).toBe("Spam"));
+  it("recognizes Junk Mail while preserving its server name", () => expect(findJunkFolder([folder("INBOX"), folder("Junk Mail")])).toBe("Junk Mail"));
   it("prefers special-use flags over names", () => expect(findJunkFolder([folder("Junk"), folder("Unwanted", ["\\Junk"])])).toBe("Unwanted"));
   it("preserves nested server names", () => expect(findJunkFolder([folder("INBOX.Spam", [], ".")])).toBe("INBOX.Spam"));
   it("does not invent a missing destination", () => expect(findJunkFolder([folder("INBOX")])).toBeUndefined());

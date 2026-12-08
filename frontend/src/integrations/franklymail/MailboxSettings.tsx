@@ -16,6 +16,7 @@ function MailboxEditor({ email, settings, recoveryEnabled }: { email: string; se
   const [personal, setPersonal] = useState(settings.recovery_email ?? "");
   const forwarding = useFranklyMutation("/forwarding", "PUT");
   const recovery = useFranklyMutation("/recovery");
+  const invitation = useFranklyMutation("/invitations");
   const locked = settings.protected === true;
   function saveForward(e: FormEvent) {
     e.preventDefault();
@@ -24,6 +25,14 @@ function MailboxEditor({ email, settings, recoveryEnabled }: { email: string; se
   }
   return <div className="space-y-8">
     {locked && <p role="status" className="rounded-lg border border-border bg-muted/40 p-3 text-sm text-muted-foreground">{t("This is another administrator's mailbox. Only its owner can change its recovery address or forwarding.")}</p>}
+    {settings.onboarding_pending && <section className="space-y-3">
+      <h3 className="font-medium">{t("Welcome invitation")}</h3>
+      <p className="text-sm text-muted-foreground">{t("Send a welcome email to {email} with a password link valid for 24 hours.", { email: settings.recovery_email ?? "" })}</p>
+      <Button disabled={!recoveryEnabled || !settings.recovery_email || invitation.isPending || recovery.isPending || locked} onClick={() => invitation.mutate({ email })}>{invitation.isPending ? t("Sending…") : t("Send invitation")}</Button>
+      {!recoveryEnabled && <p className="text-sm text-muted-foreground">{t("Set up email delivery before sending invitations.")}</p>}
+      <ErrorMessage error={invitation.error} />
+      {invitation.isSuccess && <p role="status" className="text-sm">{t("Invitation sent. It expires in 24 hours.")}</p>}
+    </section>}
     {recoveryEnabled && <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (!locked) recovery.mutate({ email, personal_email: personal }); }}>
       <h3 className="font-medium">{t("Password recovery")}</h3>
       <p className="text-sm text-muted-foreground">{t("Check that this personal address belongs to the mailbox owner. Anyone with access to it can reset this mailbox’s password.")}</p>

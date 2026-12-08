@@ -1,4 +1,18 @@
 export const userMessages: Record<string, string> = {
+  "Create a mailbox and invite its owner now or later.": "Créez une boîte mail et invitez son propriétaire maintenant ou plus tard.",
+  "Send invitation now": "Envoyer l’invitation maintenant",
+  "Leave unchecked to create the mailbox without sending email. Later, open Manage user and select Send invitation.": "Décochez pour créer la boîte sans envoyer d’e-mail. Plus tard, ouvrez Gérer l’utilisateur et sélectionnez Envoyer l’invitation.",
+  "Create user": "Créer l’utilisateur",
+  "Welcome emails are not configured yet. You can create users now and send invitations once email delivery is set up.": "Les e-mails de bienvenue ne sont pas encore configurés. Vous pouvez créer les utilisateurs maintenant et envoyer les invitations une fois l’envoi d’e-mails configuré.",
+  "Add your first user and choose when to send their invitation.": "Ajoutez votre premier utilisateur et choisissez quand envoyer son invitation.",
+  "Mailbox created without sending email": "Boîte mail créée sans envoi d’e-mail",
+  "Mailbox created without sending email, but forwarding could not be confirmed. Open Manage user to check it.": "La boîte a été créée sans envoi d’e-mail, mais le transfert n’a pas pu être confirmé. Vérifiez-le dans Gérer l’utilisateur.",
+  "Invitation sent. It expires in 24 hours.": "Invitation envoyée. Elle expire dans 24 heures.",
+  "Welcome invitation": "Invitation de bienvenue",
+  "Send a welcome email to {email} with a password link valid for 24 hours.": "Envoyez un e-mail de bienvenue à {email} avec un lien de mot de passe valable 24 heures.",
+  "Send invitation": "Envoyer l’invitation",
+  "Set up email delivery before sending invitations.": "Configurez l’envoi d’e-mails avant d’envoyer les invitations.",
+
   "Forward incoming mail to the personal email": "Transférer les messages reçus vers l’adresse personnelle",
   "Keep a copy in the club mailbox. The user can turn forwarding off after signing in.": "Conserver une copie dans la boîte du club. L’utilisateur pourra désactiver le transfert après sa connexion.",
   "Mailbox created and invitation sent, but forwarding could not be confirmed. Open Manage user to check it.": "La boîte a été créée et l’invitation envoyée, mais le transfert n’a pas pu être confirmé. Vérifiez-le dans Gérer l’utilisateur.",

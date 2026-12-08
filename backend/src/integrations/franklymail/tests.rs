@@ -7,8 +7,9 @@ fn email_requests_use_french_by_default_and_accept_english() {
     for (extra, expected) in [(json!({}), Language::Fr), (json!({"language":"en"}), Language::En), (json!({"language":"de"}), Language::Fr)] {
         let mut body = json!({"email":"user@example.com", "personal_email":"personal@example.org"});
         body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        let invitation: Invitation = serde_json::from_value(body).unwrap();
+        let invitation: CreateMailbox = serde_json::from_value(body).unwrap();
         assert_eq!(invitation.language, expected);
+        assert!(invitation.send_invitation);
     }
 }
 
@@ -93,13 +94,40 @@ fn recovery_config(admins: &str) -> config::Config {
 }
 
 #[tokio::test]
-async fn welcome_link_sets_password_once_without_exposing_initial_credentials() {
-    for (forward, fail_forwarding) in [(false, false), (true, false), (true, true)] {
-        check_welcome_invitation(forward, fail_forwarding).await;
+async fn automatic_emails_use_the_generated_sender_name_and_keep_smtp_login() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = recovery_config("admin@example.com");
+    config.mail_from = "no-reply@example.com".into();
+    let i = integration("http://127.0.0.1:1".into(), &temp, config);
+    for (affiliation, expected) in [
+        (None, "No-reply"),
+        (Some("PEPS VBC"), "No-reply - PEPS VBC"),
+        (Some("Club, Lausanne"), "No-reply - Club, Lausanne"),
+    ] {
+        let app: AppConfig = serde_json::from_value(json!({
+            "smtp_host": "smtp.example.com", "affiliation": affiliation,
+        })).unwrap();
+        let smtp = RecordingSmtp::new();
+        deliver(&i, &app, &smtp, "person@example.org", "Test", "Text".into(), "<p>Text</p>".into())
+            .await.unwrap();
+        let message = smtp.messages.last_sent().unwrap();
+        let from: lettre::message::Mailbox = message.from.parse().unwrap();
+        assert_eq!(from.name.as_deref(), Some(expected));
+        assert_eq!(from.email.to_string(), "no-reply@example.com");
+        assert_eq!(smtp.credentials.lock().unwrap()[0].email, "noreply@example.com");
     }
 }
 
-async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
+#[tokio::test]
+async fn welcome_link_sets_password_once_without_exposing_initial_credentials() {
+    for (forward, fail_forwarding) in [(false, false), (true, false), (true, true)] {
+        for (send_now, delivery_ready) in [(true, true), (false, true), (false, false)] {
+            check_welcome_invitation(forward, fail_forwarding, send_now, delivery_ready).await;
+        }
+    }
+}
+
+async fn check_welcome_invitation(forward: bool, fail_forwarding: bool, send_now: bool, delivery_ready: bool) {
     let provisioned = Arc::new(StdMutex::new(Vec::<Value>::new()));
     let passwords = Arc::new(StdMutex::new(Vec::<Value>::new()));
     let list_state = provisioned.clone();
@@ -140,15 +168,19 @@ async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
     )
     .unwrap();
     let app = Arc::new(app);
-    let i = integration(
-        base,
-        &temp,
-        config::Config {
-            domains: " EXAMPLE.COM, excluded.example ".into(),
-            public_url: "https://mail.example.com/mail".into(),
-            ..recovery_config("admin@example.com")
-        },
-    );
+    let config = config::Config {
+        domains: " EXAMPLE.COM, excluded.example ".into(),
+        public_url: "https://mail.example.com/mail".into(),
+        ..recovery_config("admin@example.com")
+    };
+    let mut initial_config = config.clone();
+    if !delivery_ready {
+        initial_config.public_url.clear();
+        initial_config.mail_from.clear();
+        initial_config.smtp_username.clear();
+        initial_config.smtp_password.clear();
+    }
+    let mut i = integration(base.clone(), &temp, initial_config);
     let smtp = Arc::new(RecordingSmtp::new());
     let smtp_client: Arc<dyn SmtpClient> = smtp.clone();
     let admin_store = SessionStore::new(std::time::Duration::from_secs(3600));
@@ -163,8 +195,9 @@ async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
         Extension(i.clone()),
         Extension(app.clone()),
         Extension(admin.clone()),
-        Extension(smtp_client),
-        Json(Invitation {
+        Extension(smtp_client.clone()),
+        Json(CreateMailbox {
+                send_invitation: send_now,
                 forward_to_personal: forward,
                 language: Language::default(),
             email: "new@example.com".into(),
@@ -174,6 +207,7 @@ async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
     .await
     .unwrap();
     assert_eq!(response.0["ok"], true);
+    assert_eq!(response.0["invitation_sent"], send_now);
     if forward {
         assert_eq!(response.0["forwarding_configured"], !fail_forwarding);
     }
@@ -185,11 +219,40 @@ async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
     }
     assert!(i.storage.onboarding_pending("new@example.com").unwrap());
     assert!(!stale.exists());
-    let available = mailboxes(Extension(i.clone()), Extension(app.clone()), Extension(admin))
+    let available = mailboxes(Extension(i.clone()), Extension(app.clone()), Extension(admin.clone()))
         .await
         .unwrap();
     assert_eq!(available.0["domains"], json!(["example.com"]));
     assert_eq!(available.0["mailboxes"][0]["protected"], false);
+
+    if !send_now {
+        assert!(smtp.take().is_empty(), "preparing a mailbox must not send any email");
+        assert_eq!(i.storage.recovery("new@example.com").unwrap().as_deref(), Some("person@personal.org"));
+        let conn = rusqlite::Connection::open(temp.path().join("integrations/franklymail.sqlite")).unwrap();
+        for table in ["tokens", "cooldowns"] {
+            let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap();
+            assert_eq!(count, 0, "no links or cooldowns until sending");
+        }
+        if !delivery_ready {
+            assert!(send_invitation_inner(&i, &app, &admin, smtp.as_ref(), Target {
+                email: "new@example.com".into(), language: Language::Fr,
+            }).await.is_err());
+            assert!(smtp.take().is_empty());
+        }
+        // Restart with delivery configured: the saved owner and setup state survive.
+        i = integration(base.clone(), &temp, config);
+        let response = send_invitation(
+            Extension(i.clone()), Extension(app.clone()), Extension(admin.clone()), Extension(smtp_client.clone()),
+            Json(Target { email: "new@example.com".into(), language: Language::Fr }),
+        ).await.unwrap();
+        assert_eq!(response.0["invitation_sent"], true);
+        assert_eq!(smtp.all.lock().unwrap().len(), 1);
+        assert_eq!(provisioned.lock().unwrap().len(), 1, "sending must not recreate the mailbox");
+        assert!(send_invitation_inner(&i, &app, &admin, smtp.as_ref(), Target {
+            email: "new@example.com".into(), language: Language::Fr,
+        }).await.is_err(), "repeated invitations respect the cooldown");
+        assert_eq!(smtp.all.lock().unwrap().len(), 1);
+    }
 
     let message = smtp.messages.last_sent().unwrap();
     {
@@ -199,7 +262,7 @@ async fn check_welcome_invitation(forward: bool, fail_forwarding: bool) {
         assert!(credentials[0].tls);
         assert_eq!(credentials[0].email, "noreply@example.com");
     }
-    assert_eq!(message.from, "noreply@example.com");
+    assert_eq!(message.from, "Noreply <noreply@example.com>");
     assert_eq!(message.to, vec!["person@personal.org"]);
     assert!(message.text_body.contains("new@example.com"));
     assert!(message.text_body.contains("24 heures"));
@@ -760,7 +823,6 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
             Extension(admin.clone()),
             Extension(smtp_client.clone()),
             Json(Invitation {
-                forward_to_personal: false,
                 language: Language::En,
                 email: email.into(),
                 personal_email: personal.into(),
@@ -831,7 +893,8 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
             Extension(app.clone()),
             Extension(admin.clone()),
             Extension(smtp_client.clone()),
-            Json(Invitation {
+            Json(CreateMailbox {
+                send_invitation: true,
                 forward_to_personal: false,
                 language: Language::En,
                 email: "Chief@example.com".into(),
@@ -841,6 +904,9 @@ async fn other_admins_are_protected_and_owners_are_told_about_changes() {
         .await,
         Err(AppError::Forbidden(_))
     ));
+    assert!(matches!(send_invitation_inner(&i, &app, &admin, smtp.as_ref(), Target {
+        email: "boss@example.com".into(), language: Language::En,
+    }).await, Err(AppError::Forbidden(_))));
     let listed = mailboxes(
         Extension(i.clone()),
         Extension(app.clone()),
@@ -952,7 +1018,6 @@ async fn anonymous_requests_do_not_block_or_revoke_administrator_links() {
         Extension(admin.clone()),
         Extension(smtp_client.clone()),
         Json(Invitation {
-                forward_to_personal: false,
                 language: Language::En,
             email: "member@example.com".into(),
             personal_email: "owner@other.org".into(),

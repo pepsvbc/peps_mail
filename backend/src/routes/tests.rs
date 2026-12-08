@@ -45,6 +45,8 @@
             allowed_email_domains: None,
             login_default_domain: None,
             affiliation: None,
+            setup_imap_host: None,
+            setup_smtp_host: None,
             admin_emails: None,
         })
     }
@@ -69,6 +71,8 @@
             allowed_email_domains: None,
             login_default_domain: None,
             affiliation: None,
+            setup_imap_host: None,
+            setup_smtp_host: None,
             admin_emails: None,
         })
     }
@@ -93,6 +97,8 @@
             allowed_email_domains: None,
             login_default_domain: None,
             affiliation: None,
+            setup_imap_host: None,
+            setup_smtp_host: None,
             admin_emails: None,
         })
     }

@@ -50,7 +50,7 @@ function folderSortOrder(name: string): number {
   if (lower === "sent" || lower.includes("sent")) return 2;
   if (lower === "junk" || lower === "spam" || lower.includes("junk") || lower.includes("spam"))
     return 3;
-  if (lower === "trash" || lower.includes("trash")) return 4;
+  if (lower === "deleted items" || lower === "deleted messages" || lower.includes("trash")) return 4;
   if (lower === "archive" || lower.includes("archive")) return 5;
   return 6; // everything else
 }
@@ -61,7 +61,7 @@ function getFolderIcon(name: string) {
   if (lower === "inbox") return <Inbox className="size-4" />;
   if (lower === "sent" || lower.includes("sent")) return <Send className="size-4" />;
   if (lower === "drafts" || lower.includes("draft")) return <FileText className="size-4" />;
-  if (lower === "trash" || lower.includes("trash")) return <Trash2 className="size-4" />;
+  if (lower === "deleted items" || lower === "deleted messages" || lower.includes("trash")) return <Trash2 className="size-4" />;
   if (lower === "junk" || lower === "spam" || lower.includes("junk") || lower.includes("spam"))
     return <AlertCircle className="size-4" />;
   if (lower === "starred" || lower === "flagged") return <Star className="size-4" />;
