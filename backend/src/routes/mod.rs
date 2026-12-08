@@ -13,6 +13,8 @@ pub mod folders;
 pub mod health;
 pub mod identities;
 pub mod lists;
+mod login_audit;
+pub(crate) mod security_admin;
 pub mod messages;
 pub mod notification_preferences;
 pub mod quota;
@@ -24,7 +26,6 @@ pub mod tags;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Request, header};
@@ -32,8 +33,6 @@ use axum::response::Response;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Extension, Router, middleware};
 use tower_governor::GovernorError;
-use tower_governor::GovernorLayer;
-use tower_governor::governor::GovernorConfigBuilder;
 use tower_governor::key_extractor::KeyExtractor;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -115,12 +114,16 @@ impl ClientIpKeyExtractor {
         self.trusted_proxies.iter().any(|network| network.contains(ip))
     }
 
-    fn client_ip<T>(&self, req: &Request<T>) -> IpAddr {
-        let peer = req
+    fn peer_ip<T>(req: &Request<T>) -> IpAddr {
+        req
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ci: &ConnectInfo<SocketAddr>| ci.0.ip().to_canonical())
-            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    }
+
+    fn client_ip<T>(&self, req: &Request<T>) -> IpAddr {
+        let peer = Self::peer_ip(req);
         if !self.is_trusted(peer) {
             return peer;
         }
@@ -269,33 +272,14 @@ pub fn create_router_with_integrations(
     idle_manager: Arc<IdleManager>,
     integrations: Router,
 ) -> Router {
-    // Rate-limit login: replenish 1 token every 12 s, burst of 5.
-    let governor_conf = GovernorConfigBuilder::default()
-        .key_extractor(ClientIpKeyExtractor {
-            trusted_proxies: Arc::new(parse_trusted_proxies(config.trusted_proxies.as_deref())),
-        })
-        .period(Duration::from_secs(12))
-        .burst_size(5)
-        .finish()
-        .expect("valid governor config");
-
-    // Drop idle per-IP buckets so the limiter's memory doesn't grow forever.
-    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-        let limiter = governor_conf.limiter().clone();
-        runtime.spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                limiter.retain_recent();
-            }
-        });
-    }
-
-    // Public auth route: GovernorLayer (outermost) -> CSRF -> handler.
+    let client_ips = ClientIpKeyExtractor {
+        trusted_proxies: Arc::new(parse_trusted_proxies(config.trusted_proxies.as_deref())),
+    };
+    // Persistent login admission and auditing wrap CSRF and the handler.
     let public_auth = Router::new()
         .route("/login", post(auth::login))
         .layer(middleware::from_fn(csrf_protection))
-        .layer(GovernorLayer::new(governor_conf));
+        .layer(middleware::from_fn_with_state(client_ips, login_audit::log_attempt));
 
     // Browser-bound routes (no auth_guard, no rate limit).
     // Handlers validate the browser cookie and each account's session token.

@@ -99,6 +99,9 @@ async fn non_admin_cannot_read_or_mutate_provider_settings() {
     let router = app(&temp, true, store);
     for (method, path, body) in [
         ("GET", "/mailboxes", ""),
+        ("GET", "/security", ""),
+        ("POST", "/security/ban", r#"{"ip":"198.51.100.9","minutes":15}"#),
+        ("POST", "/security/unblock", r#"{"ip":"198.51.100.9"}"#),
         ("POST", "/invitations", r#"{"email":"member@example.com"}"#),
         ("GET", "/settings?email=admin@example.com", ""),
         (
@@ -378,4 +381,45 @@ async fn invitations_require_authentication_and_csrf() {
         let response = router.clone().oneshot(request.body(Body::from(r#"{"email":"member@example.com"}"#)).unwrap()).await.unwrap();
         assert_eq!(response.status(), if authenticated { StatusCode::FORBIDDEN } else { StatusCode::UNAUTHORIZED });
     }
+}
+
+#[tokio::test]
+async fn security_admin_can_block_and_unblock_but_requires_csrf_and_prevents_self_block() {
+    let temp=TempDir::new().unwrap();
+    let store=test_store();
+    let (browser,account,token)=setup_test_account(&store,"admin@example.com");
+    let router=app(&temp,true,store);
+    let request=|method:&str,path:&str,body:&str,csrf:bool| {
+        let mut builder=Request::builder().method(method).uri(format!("/api/integrations/franklymail{path}"))
+            .header("content-type","application/json");
+        for (k,v) in auth_headers(&browser,&account,&token) {builder=builder.header(k,v);}
+        if csrf {builder=builder.header("x-requested-with","XMLHttpRequest");}
+        builder.body(Body::from(body.to_string())).unwrap()
+    };
+    for (path,body) in [("/security/ban",r#"{"ip":"198.51.100.9","minutes":15}"#),("/security/unblock",r#"{"ip":"198.51.100.9"}"#)] {
+        let response=router.clone().oneshot(request("POST",path,body,false)).await.unwrap();
+        assert_eq!(response.status(),StatusCode::FORBIDDEN);
+    }
+    for body in [r#"{"ip":"127.0.0.1","minutes":15}"#,r#"{"ip":"not-an-ip","minutes":15}"#,r#"{"ip":"198.51.100.9","minutes":0}"#] {
+        let response=router.clone().oneshot(request("POST","/security/ban",body,true)).await.unwrap();
+        assert_eq!(response.status(),StatusCode::BAD_REQUEST);
+    }
+    let response=router.clone().oneshot(request("POST","/security/ban",r#"{"ip":"198.51.100.9","minutes":15,"reason":"Repeated attempts"}"#,true)).await.unwrap();
+    assert_eq!(response.status(),StatusCode::OK);
+    let response=router.clone().oneshot(request("GET","/security?blocked=true","",false)).await.unwrap();
+    assert_eq!(response.status(),StatusCode::OK);
+    let data:serde_json::Value=serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(data["activity"]["blocked"],1);
+    assert_eq!(data["activity"]["rows"][0]["ip"],"198.51.100.9");
+    assert_eq!(data["activity"]["rows"][0]["attempts"],0);
+    let mut login=Request::builder().method("POST").uri("/api/auth/login").header("content-type","application/json").header("x-requested-with","XMLHttpRequest").body(Body::from(r#"{"email":"","password":"ignored"}"#)).unwrap();
+    login.extensions_mut().insert(ConnectInfo(SocketAddr::new("198.51.100.9".parse().unwrap(),1234)));
+    let response=router.clone().oneshot(login).await.unwrap();
+    assert_eq!(response.status(),StatusCode::FORBIDDEN);
+    let response=router.clone().oneshot(request("POST","/security/unblock",r#"{"ip":"198.51.100.9"}"#,true)).await.unwrap();
+    assert_eq!(response.status(),StatusCode::OK);
+    let mut login=Request::builder().method("POST").uri("/api/auth/login").header("content-type","application/json").header("x-requested-with","XMLHttpRequest").body(Body::from(r#"{"email":"","password":"ignored"}"#)).unwrap();
+    login.extensions_mut().insert(ConnectInfo(SocketAddr::new("198.51.100.9".parse().unwrap(),1234)));
+    let response=router.clone().oneshot(login).await.unwrap();
+    assert_eq!(response.status(),StatusCode::BAD_REQUEST);
 }

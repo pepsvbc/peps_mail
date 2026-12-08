@@ -28,6 +28,7 @@ pub const GENERIC_UNAVAILABLE_MESSAGE: &str = "Unable to reach the mail server";
 /// the frontend shows (and translates) as-is. Every other 5xx message is
 /// replaced by a generic one.
 const PUBLIC_SERVER_MESSAGES: &[&str] = &[
+    "Login security storage is unavailable",
     "Mail server not configured",
     "IMAP server not configured",
     "SMTP server not configured",

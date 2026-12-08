@@ -113,10 +113,13 @@ describe("Mail navigation unread total", () => {
  it("shows Users only for an enabled administrator and opens the users view", () => {
     const { rerender } = render(<NavRail />);
     expect(screen.queryByRole("button", { name: "Users" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Login security" })).toBeNull();
     providerAccess.enabled = true;
     rerender(<NavRail />);
     fireEvent.click(screen.getByRole("button", { name: "Users" }));
     expect(useUiStore.getState().viewMode).toBe("users");
     expect(screen.getByRole("button", { name: "Users" }).getAttribute("aria-current")).toBe("page");
+    fireEvent.click(screen.getByRole("button", { name: "Login security" }));
+    expect(useUiStore.getState().viewMode).toBe("security");
     expect(screen.getByRole("button", { name: "Distribution lists" }).querySelector(".lucide-mails")).toBeTruthy();
   });

@@ -61,6 +61,14 @@ For production, put an HTTPS reverse proxy in front of port **3001**, preserve t
 
 Persistent data lives in `./data`; back it up. To update after pulling changes, rerun `docker compose up -d --build`.
 
+Login attempts are logged at INFO level under `auth_audit`, including attempts rejected by the rate limiter. Each event contains `client_ip` (the visitor resolved using `TRUSTED_PROXIES`), `peer_ip` (the direct connection, usually cloudflared), `outcome` and HTTP `status`. Credentials and cookies are not included. To follow these events, run `docker logs --since 10m -f peps-mail 2>&1 | grep '"target":"auth_audit"'` and sign in again. Existing connections are not logged retroactively.
+
+Administrators listed in `FRANKLYMAIL_ADMIN_EMAILS` can open **Login security**, the shield icon after **Users**, when the FranklyMail integration is enabled. The page shows client/proxy IPs, attempt and failure counts, last outcomes, and active blocks. It supports searching, blocking an address for a chosen duration or indefinitely, and unblocking it immediately (also resetting its rate-limit quota). Your current IP cannot be manually blocked. IPv6 addresses share a /64 quota and block.
+
+Login activity, bans, and the existing five-request burst limit (one request replenished every 12 seconds) persist in `DATA_DIR/shared.sqlite`. Blocks apply to new webmail sign-ins only; existing sessions and direct IMAP/SMTP connections stay active. Collection starts with this version; old logs are not imported. Inactive entries expire after 30 days or when displaced by newer entries beyond 10,000; active bans and quotas are retained. Admin block/unblock actions are logged under `auth_audit`.
+
+For approximate country, region and city, enable Cloudflare's [Add visitor location headers managed transform](https://developers.cloudflare.com/rules/transform/managed-transforms/reference/). Location is accepted only through a configured trusted proxy with a matching `CF-Connecting-IP`. Missing location stays unknown; the app does not send IPs to a geolocation service.
+
 ## FranklyMail integration
 
 This separate module is disabled by default. The standard mail client works without it.

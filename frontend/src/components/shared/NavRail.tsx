@@ -18,6 +18,7 @@ import {
   Mails,
   Volleyball,
   CircleHelp,
+  ShieldCheck,
 } from "lucide-react";
 import { Tooltip } from "radix-ui";
 import { apiPost } from "@/lib/api";
@@ -195,6 +196,12 @@ export function NavRail() {
             label={t("Users")}
             active={viewMode === "users"}
             onClick={() => setViewMode("users")}
+          />}
+          {canManageUsers && <NavButton
+            icon={<ShieldCheck className="size-5" />}
+            label={t("Login security")}
+            active={viewMode === "security"}
+            onClick={() => setViewMode("security")}
           />}
         </div>
 

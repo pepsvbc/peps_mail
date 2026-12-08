@@ -5,6 +5,7 @@ import { organizerMessages } from "./messages/organizer";
 import { sharedMessages } from "./messages/shared";
 import { publicMessages } from "./messages/public";
 import { userMessages } from "./messages/users";
+import { securityMessages } from "./messages/security";
 import { listMessages } from "./messages/lists";
 
 export { useLanguageStore, getLanguage, getLocale, normalizeLanguage, detectLanguage, LANGUAGE_STORAGE_KEY } from "./language-store";
@@ -19,6 +20,7 @@ export const frenchMessages: Record<string, string> = {
   ...publicMessages,
   ...listMessages,
   ...userMessages,
+  ...securityMessages,
 };
 
 export type TranslationValues = Record<string, string | number>;

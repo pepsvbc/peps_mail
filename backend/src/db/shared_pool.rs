@@ -6,10 +6,10 @@ use rusqlite::{Connection, TransactionBehavior};
 
 /// Migration scripts for the instance-wide shared database, in order.
 /// Each entry is (version, sql); the applied version is kept in `user_version`.
-const SHARED_MIGRATIONS: &[(u32, &str)] = &[(
-    1,
-    include_str!("../../migrations/shared/S001__lists.sql"),
-)];
+const SHARED_MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../../migrations/shared/S001__lists.sql")),
+    (2, include_str!("../../migrations/shared/S002__login_security.sql")),
+];
 
 /// How long a connection waits for another user's write lock before failing.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -124,7 +124,7 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
-        assert_eq!(user_version(&conn).unwrap(), 1);
+        assert_eq!(user_version(&conn).unwrap(), 2);
 
         #[cfg(unix)]
         {
@@ -136,6 +136,6 @@ mod tests {
 
         // Re-opening is idempotent.
         let conn = open_shared_db(data_dir).unwrap();
-        assert_eq!(user_version(&conn).unwrap(), 1);
+        assert_eq!(user_version(&conn).unwrap(), 2);
     }
 }

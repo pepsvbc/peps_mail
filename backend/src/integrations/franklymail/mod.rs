@@ -155,6 +155,9 @@ pub fn router(config: config::Config, app: &AppConfig) -> Result<Router, AppErro
         .route("/forwarding", put(forwarding))
         .route("/recovery", post(admin_recovery))
         .route("/invitations", post(send_invitation))
+        .route("/security", get(crate::routes::security_admin::list))
+        .route("/security/ban", post(crate::routes::security_admin::ban))
+        .route("/security/unblock", post(crate::routes::security_admin::unblock))
         .layer(GovernorLayer::new(signed_in.clone()))
         .layer(middleware::from_fn(admin_guard))
         .layer(middleware::from_fn(auth_guard));

@@ -4,6 +4,7 @@
     mod attachment_security;
     mod draft_paths;
     mod lists;
+    mod login_audit;
     mod message_cache;
     mod rate_limit_key;
     mod setup;
@@ -35,7 +36,7 @@
             smtp_host: None,
             smtp_port: 587,
             tls_enabled: true,
-            data_dir: "/tmp/peps-mail-test".to_string(),
+            data_dir: Path::new(static_dir).join(".test-data").to_string_lossy().into_owned(),
             session_timeout_hours: 24,
             static_dir: static_dir.to_string(),
             environment: "development".to_string(),
