@@ -11,6 +11,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useMailboxes, useFranklyMutation, useDeleteMailbox, type Mailbox } from "./hooks";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { SelectedMailbox } from "./MailboxSettings";
+import { UserBackupControls } from "./UserBackupControls";
 
 function UserDialog({ title, description, onClose, busy = false, children }: {
   title: string; description: string; onClose: () => void; busy?: boolean; children: ReactNode;
@@ -131,6 +132,7 @@ function ManageUserDialog({ user, recoveryEnabled, onClose }: { user: Mailbox; r
 
 export function AdminSettings() {
   const { t } = useTranslation();
+  const accountId = useAuthStore(s => s.activeAccountId);
   const mailboxes = useMailboxes();
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
@@ -145,7 +147,10 @@ export function AdminSettings() {
           <h1 className="text-lg font-semibold">{t("Users")}</h1>
           <p className="mt-0.5 text-sm text-muted-foreground">{t("Manage mailboxes, password recovery and forwarding.")}</p>
         </div>
-        <Button variant="outline" size="sm" disabled={!mailboxes.data?.domains.length || mailboxes.isError} onClick={() => setAdding(true)}><Plus className="size-4" aria-hidden />{t("Add user")}</Button>
+        <div className="flex flex-wrap gap-2">
+          {mailboxes.data && <UserBackupControls key={accountId} />}
+          <Button variant="outline" size="sm" disabled={!mailboxes.data?.domains.length || mailboxes.isError} onClick={() => setAdding(true)}><Plus className="size-4" aria-hidden />{t("Add user")}</Button>
+        </div>
       </div>
     </div>
     <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">

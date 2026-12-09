@@ -43,7 +43,18 @@ describe("distribution list hooks", () => {
     const { wrapper } = setup();
     const { result } = renderHook(useLists, { wrapper });
     await waitFor(() => expect(result.current.data).toEqual([list]));
-    expect(apiGet).toHaveBeenCalledWith("/lists");
+    expect(apiGet).toHaveBeenCalledWith("/lists", { accountId: "a" });
+  });
+
+  it("loads a separate list cache when the account changes", async () => {
+    vi.mocked(apiGet).mockImplementation(async (_path, options) => ({ lists: options?.accountId === "a" ? [list] : [] }));
+    const { wrapper } = setup();
+    const { result } = renderHook(useLists, { wrapper });
+    await waitFor(() => expect(result.current.data).toEqual([list]));
+    act(() => useAuthStore.getState().setActiveAccount("b"));
+    expect(result.current.data).toBeUndefined();
+    await waitFor(() => expect(result.current.data).toEqual([]));
+    expect(apiGet).toHaveBeenLastCalledWith("/lists", { accountId: "b" });
   });
 
   it("creates, updates and deletes lists and refreshes them afterwards", async () => {

@@ -17,13 +17,15 @@ export function useIsAdmin(): boolean {
 
 /** All distribution lists visible to the active account, sorted by name. */
 export function useLists() {
+  const accountId = useAuthStore(s => s.activeAccountId);
   return useQuery({
-    queryKey: ["lists"],
+    queryKey: ["lists", accountId],
     queryFn: async () => {
-      const res = await apiGet<{ lists: DistributionList[] }>("/lists");
+      const res = await apiGet<{ lists: DistributionList[] }>("/lists", { accountId: accountId! });
       return res.lists;
     },
     staleTime: 60_000,
+    enabled: !!accountId,
   });
 }
 

@@ -81,6 +81,17 @@ afterEach(() => {
 });
 
 describe("AccountSwitcher motion transitions", () => {
+  it("opens the compact account menu and dismisses it with Escape", () => {
+    mockUiState.effectiveAnimationMode = "off";
+    render(<AccountSwitcher compact />);
+    const trigger = screen.getByRole("button", { name: "Switch account: admin@example.com" });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Add account")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Add account")).toBeNull();
+  });
   it("animates dropdown open path in non-off modes", () => {
     mockUiState.effectiveAnimationMode = "medium";
     render(<AccountSwitcher />);

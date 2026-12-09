@@ -10,6 +10,13 @@ use std::{
 pub struct Storage {
     path: PathBuf,
 }
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRecord {
+    pub email: String,
+    pub personal_email: String,
+    pub onboarding_pending: bool,
+}
 pub struct Token {
     pub email: String,
     pub destination: String,
@@ -153,6 +160,75 @@ fn migrate(conn: &mut Connection) -> Result<(), AppError> {
 }
 
 impl Storage {
+    pub fn export_recovery(&self) -> Result<Vec<RecoveryRecord>, AppError> {
+        let conn = self.open()?;
+        let mut stmt = conn.prepare("SELECT email,destination,EXISTS(SELECT 1 FROM onboarding o WHERE o.email=r.email) FROM recovery r ORDER BY email").map_err(db_error)?;
+        stmt.query_map([], |r| {
+            Ok(RecoveryRecord {
+                email: r.get(0)?,
+                personal_email: r.get(1)?,
+                onboarding_pending: r.get(2)?,
+            })
+        })
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)
+    }
+
+    /// Add missing mappings atomically. Never replace an existing owner or reopen
+    /// onboarding for an already configured mailbox, even after a stale preview.
+    pub fn import_recovery(
+        &self,
+        records: &[RecoveryRecord],
+        apply: bool,
+    ) -> Result<Vec<&'static str>, AppError> {
+        let mut conn = self.open()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(db_error)?;
+        let mut statuses = Vec::with_capacity(records.len());
+        for record in records {
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT destination FROM recovery WHERE email=?1",
+                    [&record.email],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(db_error)?;
+            let status = match current {
+                Some(current) if current == record.personal_email => "unchanged",
+                Some(_) => "conflict",
+                None if !apply => "ready",
+                None => {
+                    tx.execute(
+                        "INSERT INTO recovery VALUES (?1,?2)",
+                        params![record.email, record.personal_email],
+                    )
+                    .map_err(db_error)?;
+                    tx.execute("DELETE FROM tokens WHERE email=?1", [&record.email])
+                        .map_err(db_error)?;
+                    tx.execute(
+                        "DELETE FROM cooldowns WHERE email=?1 AND origin='admin'",
+                        [&record.email],
+                    )
+                    .map_err(db_error)?;
+                    if record.onboarding_pending {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO onboarding VALUES (?1)",
+                            [&record.email],
+                        )
+                        .map_err(db_error)?;
+                    }
+                    "imported"
+                }
+            };
+            statuses.push(status);
+        }
+        tx.commit().map_err(db_error)?;
+        Ok(statuses)
+    }
+
     pub fn new(data_dir: &str) -> Result<Self, AppError> {
         let dir = PathBuf::from(data_dir).join("integrations");
         std::fs::create_dir_all(&dir).map_err(io_error)?;
@@ -353,6 +429,18 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stale_import_preview_cannot_replace_a_newly_configured_owner() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Storage::new(temp.path().to_str().unwrap()).unwrap();
+        let rows = [RecoveryRecord { email: "user@example.com".into(), personal_email: "imported@example.org".into(), onboarding_pending: true }];
+        assert_eq!(store.import_recovery(&rows, false).unwrap(), ["ready"]);
+        store.set_recovery("user@example.com", "actual@example.org").unwrap();
+        assert_eq!(store.import_recovery(&rows, true).unwrap(), ["conflict"]);
+        assert_eq!(store.recovery("user@example.com").unwrap().as_deref(), Some("actual@example.org"));
+        assert!(!store.onboarding_pending("user@example.com").unwrap());
+    }
+
 
     #[test]
     fn onboarding_is_persistent_and_upgrade_preserves_links_and_cooldowns() {

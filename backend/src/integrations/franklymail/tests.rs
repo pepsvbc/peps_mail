@@ -1107,3 +1107,75 @@ fn account_capabilities_report_franklymail_admins_only() {
     other_port.imap_port = 143;
     assert!(!is_admin_session(&i, &app, &other_port));
 }
+
+#[tokio::test]
+async fn user_backup_previews_then_imports_missing_owners_without_overwriting_or_exporting_secrets() {
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+    let router = Router::new().route("/mailboxes", get(|| async {
+        Json(json!({"mailboxes":[
+            {"id":"00000000-0000-0000-0000-000000000001","address":"new@example.com"},
+            {"id":"00000000-0000-0000-0000-000000000002","address":"existing@example.com"},
+            {"id":"00000000-0000-0000-0000-000000000003","address":"boss@example.com"}
+        ]}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); });
+    let temp = tempfile::tempdir().unwrap();
+    let i = integration(base, &temp, recovery_config("admin@example.com,boss@example.com"));
+    let app: AppConfig = serde_json::from_value(json!({"imap_host":"imap.example.com","smtp_host":"smtp.example.com"})).unwrap();
+    let store = SessionStore::new(std::time::Duration::from_secs(3600));
+    let s = session(&store, "admin@example.com");
+    i.storage.set_recovery("existing@example.com", "original@example.org").unwrap();
+    i.storage.set_recovery("boss@example.com", "boss-personal@example.org").unwrap();
+    i.storage.issue_welcome("existing@example.com", "original@example.org").unwrap();
+    let backup = json!({"format":"peps-mail-users","version":1,"exported_at":0,"users":[
+        {"email":" NEW@example.com ","personal_email":"personal@example.org","onboarding_pending":true},
+        {"email":"existing@example.com","personal_email":"replacement@example.org","onboarding_pending":true},
+        {"email":"boss@example.com","personal_email":"replacement@example.org","onboarding_pending":true},
+        {"email":"missing@example.com","personal_email":"missing@example.org","onboarding_pending":false},
+        {"email":"outside@elsewhere.org","personal_email":"outside@example.org","onboarding_pending":false}
+    ]});
+    let preview = backup::process(&i, &app, &s, serde_json::from_value(backup.clone()).unwrap(), false).await.unwrap().0;
+    let status = |value: &Value, email: &str| value["rows"].as_array().unwrap().iter().find(|r| r["email"] == email).unwrap()["status"].as_str().unwrap().to_string();
+    assert_eq!(status(&preview,"new@example.com"), "ready");
+    assert_eq!(status(&preview,"existing@example.com"), "conflict");
+    assert_eq!(status(&preview,"boss@example.com"), "protected");
+    assert_eq!(status(&preview,"missing@example.com"), "unknown_mailbox");
+    assert_eq!(status(&preview,"outside@elsewhere.org"), "unknown_mailbox");
+    assert!(i.storage.recovery("new@example.com").unwrap().is_none());
+    let imported = backup::process(&i, &app, &s, serde_json::from_value(backup.clone()).unwrap(), true).await.unwrap().0;
+    assert_eq!(status(&imported,"new@example.com"), "imported");
+    assert_eq!(i.storage.recovery("existing@example.com").unwrap().as_deref(),Some("original@example.org"));
+    assert!(i.storage.onboarding_pending("new@example.com").unwrap());
+    i.storage.finish_onboarding("new@example.com").unwrap();
+    let repeated = backup::process(&i, &app, &s, serde_json::from_value(backup.clone()).unwrap(), true).await.unwrap().0;
+    assert_eq!(status(&repeated,"new@example.com"), "unchanged");
+    assert!(!i.storage.onboarding_pending("new@example.com").unwrap());
+    let response = backup::export(Extension(i.clone()), Extension(Arc::new(app)), Extension(s)).await.unwrap().into_response();
+    assert_eq!(response.headers()["cache-control"],"private, no-store");
+    let bytes=response.into_body().collect().await.unwrap().to_bytes();
+    let exported: Value=serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(exported["users"].as_array().unwrap().len(),2);
+    let text=String::from_utf8(bytes.to_vec()).unwrap();
+    for secret in ["boss-personal", "token", "password", "test-secret", "sender-secret"] { assert!(!text.contains(secret)); }
+    server.abort();
+}
+
+#[tokio::test]
+async fn backup_rejects_duplicates_and_invalid_records_before_writes() {
+    let temp=tempfile::tempdir().unwrap();
+    let i=integration("http://127.0.0.1:1".into(), &temp, recovery_config("admin@example.com"));
+    let app: AppConfig=serde_json::from_value(json!({"imap_host":"imap.example.com","smtp_host":"smtp.example.com"})).unwrap();
+    let s=session(&SessionStore::new(std::time::Duration::from_secs(3600)), "admin@example.com");
+    let row=json!({"email":"user@example.com","personal_email":"personal@example.org","onboarding_pending":true});
+    for users in [json!([row.clone(),row]),json!([{"email":"user@example.com","personal_email":"user@example.com","onboarding_pending":true}])] {
+        let file=serde_json::from_value(json!({"format":"peps-mail-users","version":1,"exported_at":0,"users":users})).unwrap();
+        assert!(matches!(backup::process(&i,&app,&s,file,true).await,Err(AppError::BadRequest(_))));
+    }
+    let unsupported=serde_json::from_value(json!({"format":"peps-mail-users","version":2,"exported_at":0,"users":[]})).unwrap();
+    assert!(matches!(backup::process(&i,&app,&s,unsupported,true).await,Err(AppError::BadRequest(_))));
+    assert!(serde_json::from_value::<backup::Backup>(json!({"format":"peps-mail-users","version":1,"exported_at":0,"users":[],"tokens":[]})).is_err());
+    assert!(i.storage.export_recovery().unwrap().is_empty());
+}

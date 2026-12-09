@@ -33,15 +33,16 @@ function MailboxEditor({ email, settings, recoveryEnabled }: { email: string; se
       <ErrorMessage error={invitation.error} />
       {invitation.isSuccess && <p role="status" className="text-sm">{t("Invitation sent. It expires in 24 hours.")}</p>}
     </section>}
-    {recoveryEnabled && <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (!locked) recovery.mutate({ email, personal_email: personal }); }}>
+    <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); if (!locked && recoveryEnabled) recovery.mutate({ email, personal_email: personal }); }}>
       <h3 className="font-medium">{t("Password recovery")}</h3>
       <p className="text-sm text-muted-foreground">{t("Check that this personal address belongs to the mailbox owner. Anyone with access to it can reset this mailbox’s password.")}</p>
       <Label htmlFor="frankly-personal">{t("Personal email")}</Label>
-      <Input id="frankly-personal" type="email" required value={personal} disabled={recovery.isPending || locked} onChange={(e) => setPersonal(e.target.value)} />
-      <Button className="h-auto min-h-9 max-w-full whitespace-normal" disabled={recovery.isPending || locked}>{recovery.isPending ? t("Sending…") : t("Save address and send password link")}</Button>
+      <Input id="frankly-personal" type="email" required value={personal} readOnly={!recoveryEnabled} disabled={recovery.isPending || locked} onChange={(e) => setPersonal(e.target.value)} />
+      {!settings.recovery_email && <p className="text-sm text-muted-foreground">{t("No personal address is saved on this installation.")}</p>}
+      {recoveryEnabled ? <Button className="h-auto min-h-9 max-w-full whitespace-normal" disabled={recovery.isPending || locked}>{recovery.isPending ? t("Sending…") : t("Save address and send password link")}</Button> : <p className="text-sm text-muted-foreground">{t("Set up email delivery before sending password links.")}</p>}
       <ErrorMessage error={recovery.error} />
       {recovery.isSuccess && <p role="status" className="text-sm">{t("Password link sent. It expires in 15 minutes.")}</p>}
-    </form>}
+    </form>
     <form className="space-y-3" onSubmit={saveForward}>
       <h3 className="font-medium">{t("Automatic forwarding")}</h3>
       <p className="text-sm text-muted-foreground">{t("FranklyMail forwards future incoming messages, even when this app is offline.")}</p>

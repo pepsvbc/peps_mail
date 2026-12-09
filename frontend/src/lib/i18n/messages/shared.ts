@@ -7,6 +7,7 @@ export const sharedMessages: Record<string, string> = {
   "Mail — at least {count} unread message in all inboxes": "Messagerie — au moins {count} message non lu dans toutes les boîtes de réception",
   "Mail — at least {count} unread messages in all inboxes": "Messagerie — au moins {count} messages non lus dans toutes les boîtes de réception",
   "Go to inbox": "Aller à la boîte de réception",
+  "Switch account: {email}": "Changer de compte : {email}",
   "Compose": "Nouveau message",
   "Settings": "Paramètres",
   "Light mode": "Mode clair",

@@ -32,6 +32,7 @@ import { useUpdateDisplayPreferences } from "@/hooks/useDisplayPreferences";
 import { ConnectionStatus } from "@/components/shared/ConnectionStatus";
 import { useProviderAdminAccess } from "@/integrations/useProviderAdminAccess";
 import { useWsStatus } from "@/lib/ws-context";
+import { AccountSwitcher } from "@/components/accounts/AccountSwitcher";
 
 type NavButtonClickEvent = MouseEvent<Element>;
 
@@ -58,6 +59,7 @@ function NavButton({
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          disabled={disabled}
           onClick={onClick}
           aria-label={tooltipLabel}
           aria-current={active ? "page" : undefined}
@@ -157,20 +159,29 @@ export function NavRail() {
     router.replace("/");
   }, [router]);
 
+  function goToInbox() {
+    clearSearch();
+    setActiveFolder("INBOX");
+    setViewMode("mail");
+  }
+
   return (
     <Tooltip.Provider delayDuration={400}>
-      <nav aria-label={t("Main navigation")} className="relative flex h-full w-14 shrink-0 flex-col items-center border-r border-border bg-background py-2">
+      <nav aria-label={t("Main navigation")} className="relative flex h-full w-14 shrink-0 flex-col items-center overflow-y-auto border-r border-border bg-background py-2 [&>*]:shrink-0">
         {/* Brand */}
-        <div
-          className="mb-4 flex size-10 items-center justify-center"
-          role="img"
-          aria-label={brand.appName}
+        <button
+          type="button"
+          onClick={goToInbox}
+          className="mb-2 flex size-10 items-center justify-center rounded-lg transition-colors hover:bg-sidebar-accent focus-visible:outline-2 focus-visible:outline-primary"
+          aria-label={t("Go to inbox")}
           title={brand.appName}
         >
           <span aria-hidden="true" className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Volleyball className="size-6" />
           </span>
-        </div>
+        </button>
+
+        <div className="mb-2"><AccountSwitcher compact /></div>
 
         {/* Top actions */}
         <div className="flex flex-col items-center gap-1">
@@ -179,11 +190,7 @@ export function NavRail() {
             label={mailLabel}
             badge={unreadBadge}
             active={viewMode === "mail"}
-            onClick={() => {
-              clearSearch();
-              setActiveFolder("INBOX");
-              setViewMode("mail");
-            }}
+            onClick={goToInbox}
           />
           <NavButton
             icon={<Mails className="size-5" />}

@@ -3,6 +3,7 @@ mod client;
 pub mod config;
 mod emails;
 mod onboarding;
+mod backup;
 mod sieve;
 mod storage;
 
@@ -155,6 +156,9 @@ pub fn router(config: config::Config, app: &AppConfig) -> Result<Router, AppErro
         .route("/forwarding", put(forwarding))
         .route("/recovery", post(admin_recovery))
         .route("/invitations", post(send_invitation))
+        .route("/users/export", get(backup::export))
+        .route("/users/import/preview", post(backup::preview).layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)))
+        .route("/users/import", post(backup::import).layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)))
         .route("/security", get(crate::routes::security_admin::list))
         .route("/security/ban", post(crate::routes::security_admin::ban))
         .route("/security/unblock", post(crate::routes::security_admin::unblock))

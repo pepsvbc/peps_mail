@@ -21,8 +21,10 @@ import { NotificationBanner } from "@/components/shared/NotificationBanner";
 import { KeyboardShortcuts } from "@/components/shared/KeyboardShortcuts";
 import { CommandPalette } from "@/components/shared/CommandPalette";
 import { PreferencesLoader } from "@/components/PreferencesLoader";
+import { useAuthStore } from "@/stores/useAuthStore";
 
 export default function MailPage() {
+  const accountId = useAuthStore(s => s.activeAccountId);
   const viewMode = useUiStore((s: UiState) => s.viewMode);
   const effectiveAnimationMode = useUiStore((s: UiState) => s.effectiveAnimationMode);
   useKeyboardShortcuts();
@@ -40,7 +42,7 @@ export default function MailPage() {
   if (viewMode === "settings") {
     viewContent = (
       <div className="flex h-full min-h-0 w-full overflow-hidden">
-        <SettingsPanel />
+        <SettingsPanel key={accountId} />
       </div>
     );
   } else if (viewMode === "users") {
@@ -50,7 +52,7 @@ export default function MailPage() {
   } else if (viewMode === "lists") {
     viewContent = (
       <div className="flex h-full min-h-0 w-full overflow-hidden">
-        <DistributionListsPage />
+        <DistributionListsPage key={accountId} />
       </div>
     );
   } else {

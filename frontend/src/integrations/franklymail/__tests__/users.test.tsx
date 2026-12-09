@@ -26,6 +26,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("user management", () => {
+  it("keeps a saved personal address visible when email delivery is not configured", async () => {
+    recoveryEnabled = false;
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage alice@example.com" }));
+    const dialog = await screen.findByRole("dialog", { name: "Manage user" });
+    const input = await within(dialog).findByLabelText("Personal email") as HTMLInputElement;
+    expect(input.value).toBe("personal@elsewhere.org");
+    expect(input.readOnly).toBe(true);
+    expect(within(dialog).queryByRole("button", { name: "Save address and send password link" })).toBeNull();
+    fireEvent.submit(input.closest("form")!);
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
+  it("explains when no personal address is saved on this installation", async () => {
+    const get = vi.mocked(apiGet).getMockImplementation()!;
+    vi.mocked(apiGet).mockImplementation(async (...args) => ({ ...await get(...args) as object, recovery_email: null }));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage alice@example.com" }));
+    expect(await screen.findByText("No personal address is saved on this installation.")).toBeTruthy();
+  });
+
   it("lets an admin opt into forwarding to the personal address when creating a user", async () => {
     mount();
     await screen.findByText("2 users");

@@ -129,6 +129,16 @@
     @apply bg-background text-foreground;
   }
 
+  button:not(:disabled):not([aria-disabled="true"]),
+  [role="button"]:not([aria-disabled="true"]),
+  input[type="button"]:not(:disabled),
+  input[type="submit"]:not(:disabled),
+  input[type="checkbox"]:not(:disabled),
+  input[type="radio"]:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
   .disable-transitions,
   .disable-transitions * {
     transition: none !important;

@@ -99,6 +99,9 @@ async fn non_admin_cannot_read_or_mutate_provider_settings() {
     let router = app(&temp, true, store);
     for (method, path, body) in [
         ("GET", "/mailboxes", ""),
+        ("GET", "/users/export", ""),
+        ("POST", "/users/import/preview", "{}"),
+        ("POST", "/users/import", "{}"),
         ("GET", "/security", ""),
         ("POST", "/security/ban", r#"{"ip":"198.51.100.9","minutes":15}"#),
         ("POST", "/security/unblock", r#"{"ip":"198.51.100.9"}"#),
@@ -422,4 +425,39 @@ async fn security_admin_can_block_and_unblock_but_requires_csrf_and_prevents_sel
     login.extensions_mut().insert(ConnectInfo(SocketAddr::new("198.51.100.9".parse().unwrap(),1234)));
     let response=router.clone().oneshot(login).await.unwrap();
     assert_eq!(response.status(),StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn user_backup_routes_require_authentication_and_import_csrf() {
+    let temp=TempDir::new().unwrap();
+    let store=test_store();
+    let (browser,account,token)=setup_test_account(&store,"admin@example.com");
+    let router=app(&temp,true,store);
+    for (method,path) in [("GET","/users/export"),("POST","/users/import/preview"),("POST","/users/import")] {
+        let request=Request::builder().method(method).uri(format!("/api/integrations/franklymail{path}"))
+            .header("content-type","application/json").header("x-requested-with","XMLHttpRequest").body(Body::from("{}")).unwrap();
+        assert_eq!(router.clone().oneshot(request).await.unwrap().status(),StatusCode::UNAUTHORIZED);
+        if method=="POST" {
+            let mut request=Request::builder().method(method).uri(format!("/api/integrations/franklymail{path}")).header("content-type","application/json");
+            for (k,v) in auth_headers(&browser,&account,&token) {request=request.header(k,v);}
+            assert_eq!(router.clone().oneshot(request.body(Body::from("{}")).unwrap()).await.unwrap().status(),StatusCode::FORBIDDEN);
+        }
+    }
+}
+
+#[tokio::test]
+async fn user_backup_invalid_structure_returns_a_readable_json_error() {
+    let temp=TempDir::new().unwrap();
+    let store=test_store();
+    let (browser,account,token)=setup_test_account(&store,"admin@example.com");
+    let router=app(&temp,true,store);
+    for path in ["/users/import/preview","/users/import"] {
+        let mut request=Request::builder().method("POST").uri(format!("/api/integrations/franklymail{path}"))
+            .header("content-type","application/json").header("x-requested-with","XMLHttpRequest");
+        for (k,v) in auth_headers(&browser,&account,&token) {request=request.header(k,v);}
+        let response=router.clone().oneshot(request.body(Body::from("{\"users\":[]}")).unwrap()).await.unwrap();
+        assert_eq!(response.status(),StatusCode::BAD_REQUEST);
+        let data:serde_json::Value=serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(data["error"]["message"],"Invalid or unsupported user backup");
+    }
 }

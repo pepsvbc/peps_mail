@@ -5,7 +5,7 @@ import { useTranslation } from "@/lib/i18n";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { useUiStore } from "@/stores/useUiStore";
 import { cn } from "@/lib/utils";
-import { Plus, ChevronRight, LogOut, X, Check } from "lucide-react";
+import { Plus, ChevronRight, LogOut, X, Check, CircleUserRound } from "lucide-react";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence } from "framer-motion";
@@ -17,7 +17,7 @@ import { createScaleFadeVariants } from "@/lib/motion/variants";
 import { AnimatedDiv } from "@/lib/motion/AnimatedDiv";
 import { useAccountUnreadCounts } from "@/hooks/useAccountUnreadCounts";
 
-export function AccountSwitcher() {
+export function AccountSwitcher({ compact = false }: { compact?: boolean }) {
   const { t } = useTranslation();
   const accounts = useAuthStore((s) => s.accounts);
   const activeAccountId = useAuthStore((s) => s.activeAccountId);
@@ -50,15 +50,26 @@ export function AccountSwitcher() {
       }
     }
     document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setIsOpen(false);
+        if (dropdownRef.current?.contains(document.activeElement)) buttonRef.current?.focus();
+      }
+    }
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
   }, []);
 
   useEffect(() => {
     if (isOpen && buttonRef.current) {
       const rect = buttonRef.current.getBoundingClientRect();
+      const height = dropdownRef.current?.getBoundingClientRect().height ?? 0;
       setDropdownPosition({
-        top: rect.top,
-        left: rect.right + 16,
+        top: Math.max(8, Math.min(rect.top, window.innerHeight - height - 8)),
+        left: Math.max(8, Math.min(rect.right + 8, window.innerWidth - 296)),
       });
     }
   }, [isOpen]);
@@ -144,15 +155,18 @@ export function AccountSwitcher() {
       <div className="w-full min-w-0">
         <button
           ref={buttonRef}
-          title={activeAccount?.email}
+          title={compact ? t("Switch account: {email}", { email: activeAccount?.email ?? "" }) : activeAccount?.email}
+          aria-label={compact ? t("Switch account: {email}", { email: activeAccount?.email ?? "" }) : undefined}
+          aria-expanded={isOpen}
           type="button"
           onClick={() => setIsOpen(!isOpen)}
           className={cn(
-            "w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-left text-sm transition-colors",
-            "border border-border bg-background text-foreground",
-            "hover:bg-muted"
+            "flex items-center rounded-md text-sm transition-colors hover:bg-muted focus-visible:outline-2 focus-visible:outline-primary",
+            compact ? "size-10 justify-center text-sidebar-foreground/70 hover:text-sidebar-foreground" : "w-full gap-2 border border-border bg-background px-2 py-1.5 text-left text-foreground",
+            compact && isOpen && "bg-sidebar-accent text-sidebar-foreground"
           )}
         >
+          {compact ? <CircleUserRound className="size-5" aria-hidden="true" /> : <>
           <div className="size-6 rounded-full bg-muted flex items-center justify-center text-xs font-medium shrink-0">
             {activeAccount?.email[0]?.toUpperCase() ?? "?"}
           </div>
@@ -182,6 +196,7 @@ export function AccountSwitcher() {
               isOpen && "rotate-90"
             )}
           />
+          </>}
         </button>
 
         {canPortal &&
@@ -195,10 +210,11 @@ export function AccountSwitcher() {
                   initial="initial"
                   animate="animate"
                   exit="exit"
-                  className="fixed w-72 bg-popover border border-border rounded-lg shadow-xl z-50 overflow-hidden"
+                  className="fixed w-72 max-w-[calc(100vw-1rem)] bg-popover border border-border rounded-lg shadow-xl z-50 overflow-y-auto"
                   style={{
                     top: dropdownPosition.top,
                     left: dropdownPosition.left,
+                    maxHeight: `calc(100dvh - ${dropdownPosition.top + 8}px)`,
                   }}
                 >
               <div className="py-1">
