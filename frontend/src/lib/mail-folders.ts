@@ -1,6 +1,20 @@
 import { translate as t } from "@/lib/i18n";
 import type { Folder } from "@/types/folder";
 
+/** Return the server's raw mailbox name, never a translated display label. */
+export function findTrashFolder(folders: Folder[]): string | undefined {
+  const selectable = folders.filter(folder => !folder.attributes?.some(attr => attr.toLowerCase() === "\\noselect"));
+  const special = selectable.find(folder => folder.attributes?.some(attr => attr.toLowerCase() === "\\trash"));
+  if (special) return special.name;
+  const names = ["trash", "deleted items", "deleted messages", "bin", "corbeille", "éléments supprimés"];
+  const root = selectable.find(folder => names.includes(folder.name.toLowerCase()));
+  if (root) return root.name;
+  return selectable.find(folder => {
+    const leaf = folder.delimiter ? folder.name.split(folder.delimiter).at(-1) : folder.name;
+    return names.includes(leaf?.toLowerCase() ?? "");
+  })?.name;
+}
+
 export function findJunkFolder(folders: Folder[]): string | undefined {
   const special = folders.find(folder => folder.attributes?.some(attr => attr.toLowerCase() === "\\junk"));
   if (special) return special.name;

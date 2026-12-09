@@ -5,7 +5,7 @@ import { translate as t, useTranslation } from "@/lib/i18n";
 import { useState, useMemo } from "react";
 import { toast } from "sonner";
 import { useFolders } from "@/hooks/useFolders";
-import { findJunkFolder } from "@/lib/mail-folders";
+import { findJunkFolder, findTrashFolder } from "@/lib/mail-folders";
 import {
   FolderInput,
   Inbox,
@@ -39,6 +39,7 @@ export function MessageActionBar({ showBack = false }: { showBack?: boolean }) {
   const updateFlags = useUpdateFlags();
   const moveMessage = useMoveMessage();
   const { data: folderData } = useFolders();
+  const trashFolder = findTrashFolder(folderData?.folders ?? []);
   const deleteMessage = useDeleteMessage();
 
   const { data } = useMessage(activeFolder, selectedMessageUid ?? 0);
@@ -55,16 +56,20 @@ export function MessageActionBar({ showBack = false }: { showBack?: boolean }) {
   const isFlagged = data?.flags.includes("\\Flagged") ?? false;
 
   const handleDelete = () => {
-    if (!data) return;
+    if (!data || moveMessage.isPending || deleteMessage.isPending) return;
+    if (!trashFolder) {
+      toast.error(t("No Trash folder found. Select a destination using Move to folder."));
+      return;
+    }
     setActionFeedback("delete");
-    if (activeFolder === "Trash") {
+    if (activeFolder === trashFolder) {
       deleteMessage.mutate(
         { folder: activeFolder, uid: data.uid },
         { onSettled: () => setActionFeedback(null) },
       );
     } else {
       moveMessage.mutate(
-        { fromFolder: activeFolder, toFolder: "Trash", uid: data.uid },
+        { fromFolder: activeFolder, toFolder: trashFolder, uid: data.uid },
         { onSettled: () => setActionFeedback(null) },
       );
     }
@@ -159,7 +164,7 @@ export function MessageActionBar({ showBack = false }: { showBack?: boolean }) {
       </Button>
 
       {/* Delete */}
-      <Button variant="ghost" size="icon" className="size-8 shrink-0" disabled={disabled} title={t("Delete")} onClick={handleDelete}>
+      <Button variant="ghost" size="icon" className="size-8 shrink-0" disabled={disabled || moveMessage.isPending || deleteMessage.isPending} title={t("Delete")} onClick={handleDelete}>
         {shouldAnimate ? (
           <AnimatePresence mode="wait" initial={false}>
             <motion.span
@@ -182,7 +187,7 @@ export function MessageActionBar({ showBack = false }: { showBack?: boolean }) {
         ) : (
           <Trash2 className="size-4" />
         )}
-        <span className="sr-only">{activeFolder === "Trash" ? t("Delete") : t("Delete")}</span>
+        <span className="sr-only">{t("Delete")}</span>
       </Button>
 
       <div role="separator" aria-orientation="vertical" className="mx-2 h-6 w-px shrink-0 bg-border" />

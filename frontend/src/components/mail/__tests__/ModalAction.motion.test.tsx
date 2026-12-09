@@ -194,6 +194,7 @@ vi.mock("@/hooks/useFolders", () => ({
       folders: [
         { name: "INBOX" },
         { name: "Archive" },
+        { name: "Deleted Items", attributes: ["\\Trash"] },
       ],
     },
   }),

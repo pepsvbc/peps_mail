@@ -24,6 +24,9 @@ import {
 import { useUiStore } from "@/stores/useUiStore";
 import { useComposeStore } from "@/stores/useComposeStore";
 import { useUpdateDisplayPreferences } from "@/hooks/useDisplayPreferences";
+import { useFolders } from "@/hooks/useFolders";
+import { findTrashFolder } from "@/lib/mail-folders";
+import { toast } from "sonner";
 import { runThemeSpreadTransition } from "@/lib/motion/theme-spread";
 import { createFadeSlideVariants, createScaleFadeVariants } from "@/lib/motion/variants";
 import { AnimatedDiv } from "@/lib/motion/AnimatedDiv";
@@ -48,6 +51,8 @@ export function CommandPalette() {
   const overlayMotionProps = useMemo(() => createFadeSlideVariants(effectiveAnimationMode, "y"), [effectiveAnimationMode]);
   const contentMotionProps = useMemo(() => createScaleFadeVariants(effectiveAnimationMode), [effectiveAnimationMode]);
   const updatePrefs = useUpdateDisplayPreferences();
+  const { data: folderData } = useFolders();
+  const trashFolder = findTrashFolder(folderData?.folders ?? []);
   const resolvedTheme = useResolvedTheme();
 
   const runAndClose = (fn: () => void) => {
@@ -179,8 +184,12 @@ export function CommandPalette() {
                   icon={<Trash2 className="size-4" />}
                   onSelect={() =>
                     runAndClose(() => {
+                      if (!trashFolder) {
+                        toast.error(t("No Trash folder found. Select a destination using Move to folder."));
+                        return;
+                      }
                       useUiStore.getState().setViewMode("mail");
-                      useUiStore.getState().setActiveFolder("Trash");
+                      useUiStore.getState().setActiveFolder(trashFolder);
                     })
                   }
                 >

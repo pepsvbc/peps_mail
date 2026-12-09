@@ -1,7 +1,9 @@
 import { renderHook, act } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
-const { mockUiState, mockSearchData } = vi.hoisted(() => ({
+const { mockUiState, mockSearchData, move, remove, folderData } = vi.hoisted(() => ({
+  move: vi.fn(), remove: vi.fn(),
+  folderData: { folders: [{ name: "Deleted Items", attributes: ["\\Trash"] }] },
   mockUiState: {
     activeFolder: "INBOX",
     selectedMessageUid: null as number | null,
@@ -29,10 +31,12 @@ vi.mock("@/stores/useUiStore", () => {
 
 vi.mock("@/hooks/useMessages", () => ({
   useUpdateFlags: () => ({ mutate: vi.fn() }),
-  useMoveMessage: () => ({ mutate: vi.fn() }),
-  useDeleteMessage: () => ({ mutate: vi.fn() }),
+  useMoveMessage: () => ({ mutate: move }),
+  useDeleteMessage: () => ({ mutate: remove }),
   useMessages: () => ({ data: { pages: [] } }),
 }));
+
+vi.mock("@/hooks/useFolders", () => ({ useFolders: () => ({ data: folderData }) }));
 
 vi.mock("@/hooks/useSearch", () => ({
   useSearch: () => mockSearchData,
@@ -45,6 +49,10 @@ describe("useKeyboardShortcuts", () => {
     vi.useFakeTimers();
     document.body.innerHTML = "";
     mockUiState.setSearchActive.mockClear();
+    mockUiState.activeFolder = "INBOX";
+    mockUiState.selectedMessageUid = null;
+    move.mockClear(); remove.mockClear();
+    folderData.folders = [{ name: "Deleted Items", attributes: ["\\Trash"] }];
   });
 
   afterEach(() => {
@@ -103,4 +111,30 @@ describe("useKeyboardShortcuts", () => {
     mockUiState.searchQuery = "";
     document.body.removeChild(searchInput);
   });
+  it.each(["Delete", "Backspace"])("moves to the server trash with %s", key => {
+    mockUiState.selectedMessageUid = 7;
+    renderHook(() => useKeyboardShortcuts());
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key })));
+    expect(move).toHaveBeenCalledExactlyOnceWith({ fromFolder: "INBOX", toFolder: "Deleted Items", uid: 7 });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("only permanently deletes when already in the resolved trash", () => {
+    mockUiState.activeFolder = "Deleted Items";
+    mockUiState.selectedMessageUid = 7;
+    renderHook(() => useKeyboardShortcuts());
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" })));
+    expect(remove).toHaveBeenCalledExactlyOnceWith({ folder: "Deleted Items", uid: 7 });
+    expect(move).not.toHaveBeenCalled();
+  });
+
+  it("does nothing destructive before the folder list is available", () => {
+    mockUiState.selectedMessageUid = 7;
+    folderData.folders = [];
+    renderHook(() => useKeyboardShortcuts());
+    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete" })));
+    expect(move).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
+
 });

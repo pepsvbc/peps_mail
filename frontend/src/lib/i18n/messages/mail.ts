@@ -1,5 +1,6 @@
 /** French translations for mail, composition, and message actions. */
 export const mailMessages: Record<string, string> = {
+  "No Trash folder found. Select a destination using Move to folder.": "Aucun dossier Corbeille trouvé. Choisissez une destination avec Déplacer vers un dossier.",
   "Message sent, but the server draft could not be removed. Do not resend.": "Message envoyé, mais le brouillon sur le serveur n’a pas pu être supprimé. Ne renvoyez pas le message.",
   "Draft": "Brouillon",
   "Reading layout": "Disposition de lecture",

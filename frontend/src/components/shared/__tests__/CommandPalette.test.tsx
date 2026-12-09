@@ -84,6 +84,8 @@ vi.mock("@/stores/useComposeStore", () => ({
   },
 }));
 
+vi.mock("@/hooks/useFolders", () => ({ useFolders: () => ({ data: { folders: [{ name: "Deleted Items", attributes: ["\\Trash"] }] } }) }));
+
 vi.mock("@/hooks/useDisplayPreferences", () => ({
   useUpdateDisplayPreferences: () => ({ mutate: vi.fn() }),
 }));
@@ -132,4 +134,11 @@ describe("CommandPalette", () => {
     expect(screen.queryByRole("button", { name: /contacts/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /calendar/i })).toBeNull();
   });
+  it("opens the raw server trash name", () => {
+    mockUiState.setActiveFolder.mockClear();
+    render(<CommandPalette />);
+    fireEvent.click(screen.getByRole("button", { name: "Go to Trash" }));
+    expect(mockUiState.setActiveFolder).toHaveBeenCalledExactlyOnceWith("Deleted Items");
+  });
+
 });

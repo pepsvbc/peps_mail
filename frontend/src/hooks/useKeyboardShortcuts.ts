@@ -9,6 +9,10 @@ import {
   useMessages,
 } from "@/hooks/useMessages";
 import { useSearch } from "@/hooks/useSearch";
+import { useFolders } from "@/hooks/useFolders";
+import { findTrashFolder } from "@/lib/mail-folders";
+import { translate as t } from "@/lib/i18n";
+import { toast } from "sonner";
 import {
   isValidCommittedSearch,
   normalizeSearchQuery,
@@ -39,6 +43,8 @@ export function useKeyboardShortcuts() {
   const updateFlags = useUpdateFlags();
   const moveMessage = useMoveMessage();
   const deleteMessage = useDeleteMessage();
+  const { data: folderData } = useFolders();
+  const trashFolder = findTrashFolder(folderData?.folders ?? []);
   const { data } = useMessages(activeFolder);
   const unreadOnly = useUiStore((s) => s.unreadOnly);
 
@@ -186,7 +192,12 @@ export function useKeyboardShortcuts() {
         case "Delete":
         case "Backspace":
           e.preventDefault();
-          if (activeFolder === "Trash") {
+          if (moveMessage.isPending || deleteMessage.isPending) break;
+          if (!trashFolder) {
+            toast.error(t("No Trash folder found. Select a destination using Move to folder."));
+            break;
+          }
+          if (activeFolder === trashFolder) {
             deleteMessage.mutate(
               { folder: activeFolder, uid: selectedMessageUid },
             );
@@ -194,7 +205,7 @@ export function useKeyboardShortcuts() {
             moveMessage.mutate(
               {
                 fromFolder: activeFolder,
-                toFolder: "Trash",
+                toFolder: trashFolder,
                 uid: selectedMessageUid,
               },
             );
@@ -284,6 +295,7 @@ export function useKeyboardShortcuts() {
     updateFlags,
     moveMessage,
     deleteMessage,
+    trashFolder,
     folderMessages,
     hasActiveSearch,
     searchResults,

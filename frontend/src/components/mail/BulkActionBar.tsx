@@ -22,6 +22,8 @@ import {
   useDeleteMessage,
 } from "@/hooks/useMessages";
 import { useFolders } from "@/hooks/useFolders";
+import { findTrashFolder } from "@/lib/mail-folders";
+import { toast } from "sonner";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import { useTags, useBulkAddTag } from "@/hooks/useTags";
 import { createFadeSlideVariants } from "@/lib/motion/variants";
@@ -45,6 +47,7 @@ export function BulkActionBar() {
 
   const { data: foldersData } = useFolders();
   const folders = foldersData?.folders ?? [];
+  const trashFolder = findTrashFolder(folders);
   const effectiveAnimationMode = useUiStore((s) => s.effectiveAnimationMode);
   const barMotionProps = useMemo(() => createFadeSlideVariants(effectiveAnimationMode, "y"), [effectiveAnimationMode]);
   const { data: tagsData } = useTags();
@@ -105,10 +108,16 @@ export function BulkActionBar() {
   }, [runBulkAction, updateFlags, activeFolder]);
 
   const handleDelete = useCallback(() => {
+    if (!trashFolder) {
+      toast.error(t("No Trash folder found. Select a destination using Move to folder."));
+      return;
+    }
     runBulkAction((uid) =>
-      deleteMessage.mutateAsync({ folder: activeFolder, uid }),
+      activeFolder === trashFolder
+        ? deleteMessage.mutateAsync({ folder: activeFolder, uid })
+        : moveMessage.mutateAsync({ fromFolder: activeFolder, toFolder: trashFolder, uid }),
     );
-  }, [runBulkAction, deleteMessage, activeFolder]);
+  }, [runBulkAction, deleteMessage, moveMessage, activeFolder, trashFolder]);
 
   const handleMoveTo = useCallback(
     (targetFolder: string) => {
