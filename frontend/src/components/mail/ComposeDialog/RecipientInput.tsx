@@ -174,7 +174,8 @@ export function RecipientInput({
   inputRef,
 }: RecipientInputProps) {
   useTranslation();
-  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [selectedIndex, setSelectedIndex] = useState(-1);
+  const [focused, setFocused] = useState(false);
   // Track the query for which the dropdown was dismissed, so typing a new
   // query naturally re-opens it without setState-in-effect.
   const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
@@ -194,22 +195,24 @@ export function RecipientInput({
   const listQuery = query.trim().toLowerCase();
   const searching = query.length >= MIN_QUERY_LENGTH && !isCompleteAddress(query);
   const suggestions: Suggestion[] = [];
-  if (searching) {
+  if (!isCompleteAddress(query)) {
     const chipIds = new Set(recipients.map((r) => decodeListRecipient(r)?.id).filter(Boolean));
     for (const list of lists ?? []) {
       if (list.members.length > 0 && !chipIds.has(list.id) && list.name.toLowerCase().includes(listQuery)) {
         suggestions.push({ kind: "list", list });
       }
     }
-    for (const result of results) suggestions.push({ kind: "address", result });
+    if (searching) {
+      for (const result of results) suggestions.push({ kind: "address", result });
+    }
   }
-  const showDropdown = suggestions.length > 0 && dismissedQuery !== query;
+  const showDropdown = focused && suggestions.length > 0 && dismissedQuery !== query;
 
   const update = (addresses: string[], text: string) => {
     const next = [...addresses, text].join(", ");
     setEditingValue(next);
     onChange(next);
-    setSelectedIndex(0);
+    setSelectedIndex(text.trim() ? 0 : -1);
   };
 
   const commit = () => {
@@ -219,7 +222,7 @@ export function RecipientInput({
   const selectAddress = (suggestion: { email: string; name?: string }) => {
     const formatted = formatRecipient(suggestion.email, suggestion.name);
     update([...recipients, formatted], "");
-    setDismissedQuery(query);
+    setDismissedQuery("");
   };
 
   // "expanded" lists insert every member; "list" lists insert one chip holding
@@ -230,8 +233,8 @@ export function RecipientInput({
     } else {
       update([...recipients, encodeListRecipient({ id: list.id, name: list.name, members: list.members })], "");
     }
-    // The query is cleared, so typing the same text again should suggest again.
-    setDismissedQuery(null);
+    // Close after choosing; clicking the input or typing opens it again.
+    setDismissedQuery("");
   };
 
   const selectSuggestion = (suggestion: Suggestion) => {
@@ -252,7 +255,7 @@ export function RecipientInput({
     if (showDropdown && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
       setSelectedIndex((i) => Math.max(0, Math.min(i + (e.key === "ArrowDown" ? 1 : -1), suggestions.length - 1)));
-    } else if (showDropdown && (e.key === "Enter" || e.key === "Tab")) {
+    } else if (showDropdown && selectedIndex >= 0 && (e.key === "Enter" || e.key === "Tab")) {
       e.preventDefault();
       selectSuggestion(suggestions[Math.min(selectedIndex, suggestions.length - 1)]);
     } else if (["Enter", "Tab", ",", ";"].includes(e.key) && isCompleteAddress(query)) {
@@ -318,14 +321,19 @@ export function RecipientInput({
           update(recipients, e.target.value);
         }}
         onKeyDown={handleKeyDown}
-        onFocus={() => setDismissedQuery(null)}
-        onBlur={commit}
+        onFocus={() => {
+          setFocused(true);
+          setDismissedQuery(null);
+          setSelectedIndex(query.trim() ? 0 : -1);
+        }}
+        onClick={() => setDismissedQuery(null)}
+        onBlur={() => { setFocused(false); commit(); }}
         placeholder={placeholder}
         className="min-w-24 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground/50"
       />
       {showDropdown && (
         <div className="absolute left-0 top-full z-50 mt-1 max-h-64 w-72 max-w-full overflow-y-auto rounded-lg border border-border bg-popover shadow-lg">
-          {isLoading && (
+          {searching && isLoading && (
             <div className="px-3 py-2 text-xs text-muted-foreground">
               {t("Searching...")}
             </div>

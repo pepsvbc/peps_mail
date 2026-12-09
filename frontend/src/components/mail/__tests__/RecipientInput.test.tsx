@@ -35,6 +35,7 @@ describe("recipient chips", () => {
   it("keeps a prefilled recipient and lets the user immediately type another address", () => {
     render(<Field />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     expect(input).toHaveValue("");
     expect(screen.getByText("coach@example.com", { selector: "span" })).toBeVisible();
     fireEvent.change(input, { target: { value: "new@example.com" } });
@@ -50,6 +51,7 @@ describe("recipient chips", () => {
   it("leaves the active token unchanged when tabbing backwards", () => {
     render(<Field initial="" />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "new@example.com" } });
     fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
     expect(input).toHaveValue("new@example.com");
@@ -59,6 +61,7 @@ describe("recipient chips", () => {
   it("allows editing the previous recipient with Backspace", () => {
     render(<Field />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.keyDown(input, { key: "Backspace" });
     expect(input).toHaveValue("coach@example.com");
     fireEvent.change(input, { target: { value: "other@example.com" } });
@@ -70,6 +73,7 @@ describe("recipient chips", () => {
   it("preserves spaces while typing a display name", () => {
     render(<Field initial="" />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "Jane " } });
     expect(input).toHaveValue("Jane ");
     fireEvent.change(input, { target: { value: "Jane Doe <jane@example.com>" } });
@@ -79,9 +83,60 @@ describe("recipient chips", () => {
 });
 
 describe("distribution lists in recipient fields", () => {
+  it("shows available nonempty lists on focus without typing", () => {
+    lists.data = [makeList({}), makeList({ id: "seniors", name: "Seniors" }), makeList({ id: "empty", name: "Empty", members: [] })];
+    render(<Field initial="" />);
+    expect(screen.queryByTestId("recipient-list-suggestion")).toBeNull();
+    const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
+    expect(screen.getAllByTestId("recipient-list-suggestion")).toHaveLength(2);
+    expect(input).toHaveValue("");
+    fireEvent.mouseDown(screen.getAllByTestId("recipient-list-suggestion")[0]);
+    expect(screen.getByTestId("recipient-list-chip")).toHaveTextContent("Équipe U13");
+    expect(screen.queryByTestId("recipient-list-suggestion")).toBeNull();
+    fireEvent.click(input);
+    expect(screen.getAllByTestId("recipient-list-suggestion")).toHaveLength(1);
+    expect(screen.getByTestId("recipient-list-suggestion")).toHaveTextContent("Seniors");
+  });
+
+  it("does not insert a list just by tabbing through an empty field", () => {
+    lists.data = [makeList({})];
+    render(<Field initial="" />);
+    const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(screen.getByTestId("value").textContent).toBe("");
+    fireEvent.blur(input);
+    expect(screen.queryByTestId("recipient-list-suggestion")).toBeNull();
+  });
+
+  it("supports selecting a list with the keyboard before typing", () => {
+    lists.data = [makeList({})];
+    render(<Field initial="" />);
+    const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("recipient-list-chip")).toHaveTextContent("Équipe U13");
+  });
+
+  it("closes on Escape or outside click and reopens on input click", () => {
+    lists.data = [makeList({})];
+    render(<Field initial="" />);
+    const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByTestId("recipient-list-suggestion")).toBeNull();
+    fireEvent.click(input);
+    expect(screen.getByTestId("recipient-list-suggestion")).toBeVisible();
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByTestId("recipient-list-suggestion")).toBeNull();
+  });
+
   it("suggests matching lists above addresses with a member count", () => {
     lists.data = [makeList({}), makeList({ id: "seniors", name: "Seniors" })];
     render(<Field initial="" />);
+    fireEvent.focus(screen.getByPlaceholderText("Recipients"));
     fireEvent.change(screen.getByPlaceholderText("Recipients"), { target: { value: "u1" } });
     const suggestions = screen.getAllByTestId("recipient-list-suggestion");
     expect(suggestions).toHaveLength(1);
@@ -89,17 +144,19 @@ describe("distribution lists in recipient fields", () => {
     expect(suggestions[0]).toHaveTextContent("2 members");
   });
 
-  it("respects the minimum query length", () => {
+  it("filters lists from the first typed character", () => {
     lists.data = [makeList({})];
     render(<Field initial="" />);
+    fireEvent.focus(screen.getByPlaceholderText("Recipients"));
     fireEvent.change(screen.getByPlaceholderText("Recipients"), { target: { value: "u" } });
-    expect(screen.queryByTestId("recipient-list-suggestion")).toBeNull();
+    expect(screen.getByTestId("recipient-list-suggestion")).toHaveTextContent("Équipe U13");
   });
 
   it("inserts every member of an expanded list, skipping addresses already present", () => {
     lists.data = [makeList({ display_mode: "expanded" })];
     render(<Field />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "équipe" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(screen.getByRole("button", { name: "Remove Léa Martin <lea@example.com>" })).toBeVisible();
@@ -112,6 +169,7 @@ describe("distribution lists in recipient fields", () => {
     lists.data = [makeList({})];
     render(<Field initial="" />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "U13" } });
     fireEvent.mouseDown(screen.getByTestId("recipient-list-suggestion"));
     const chip = screen.getByTestId("recipient-list-chip");
@@ -127,6 +185,7 @@ describe("distribution lists in recipient fields", () => {
     lists.data = [makeList({})];
     render(<Field initial="coach@example.com" />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "U13" } });
     fireEvent.keyDown(input, { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Show members of Équipe U13 (2)" }));
@@ -141,6 +200,7 @@ describe("distribution lists in recipient fields", () => {
     lists.data = [makeList({})];
     render(<Field initial="" />);
     const input = screen.getByPlaceholderText("Recipients");
+    fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "U13" } });
     fireEvent.keyDown(input, { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Remove Équipe U13" }));
