@@ -1145,6 +1145,15 @@ async fn user_backup_previews_then_imports_missing_owners_without_overwriting_or
     assert_eq!(status(&preview,"missing@example.com"), "unknown_mailbox");
     assert_eq!(status(&preview,"outside@elsewhere.org"), "unknown_mailbox");
     assert!(i.storage.recovery("new@example.com").unwrap().is_none());
+    let mut with_forwarding=backup.clone(); with_forwarding["version"]=json!(2);
+    for row in with_forwarding["users"].as_array_mut().unwrap() {
+        row["forwarding"]=json!({"enabled":true,"address":"forward@example.org","keep_copy":true});
+    }
+    let preview=backup::process(&i,&app,&s,serde_json::from_value(with_forwarding).unwrap(),false).await.unwrap().0;
+    let forwarding_status=|email:&str| preview["rows"].as_array().unwrap().iter().find(|r| r["email"]==email).unwrap()["forwarding_status"].clone();
+    assert_eq!(forwarding_status("boss@example.com"),"protected");
+    assert_eq!(forwarding_status("existing@example.com"),"owner_conflict");
+    assert_eq!(forwarding_status("missing@example.com"),"unknown_mailbox");
     let imported = backup::process(&i, &app, &s, serde_json::from_value(backup.clone()).unwrap(), true).await.unwrap().0;
     assert_eq!(status(&imported,"new@example.com"), "imported");
     assert_eq!(i.storage.recovery("existing@example.com").unwrap().as_deref(),Some("original@example.org"));
@@ -1174,8 +1183,217 @@ async fn backup_rejects_duplicates_and_invalid_records_before_writes() {
         let file=serde_json::from_value(json!({"format":"peps-mail-users","version":1,"exported_at":0,"users":users})).unwrap();
         assert!(matches!(backup::process(&i,&app,&s,file,true).await,Err(AppError::BadRequest(_))));
     }
-    let unsupported=serde_json::from_value(json!({"format":"peps-mail-users","version":2,"exported_at":0,"users":[]})).unwrap();
+    let unsupported=serde_json::from_value(json!({"format":"peps-mail-users","version":3,"exported_at":0,"users":[]})).unwrap();
     assert!(matches!(backup::process(&i,&app,&s,unsupported,true).await,Err(AppError::BadRequest(_))));
     assert!(serde_json::from_value::<backup::Backup>(json!({"format":"peps-mail-users","version":1,"exported_at":0,"users":[],"tokens":[]})).is_err());
     assert!(i.storage.export_recovery().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn backup_validates_all_forwarding_destinations_before_writes() {
+    let temp=tempfile::tempdir().unwrap();
+    let i=integration("http://127.0.0.1:1".into(),&temp,recovery_config("admin@example.com"));
+    let app=shared_app(&temp);
+    let s=session(&SessionStore::new(Duration::from_secs(3600)),"admin@example.com");
+    for address in ["", "invalid", "member@example.com", "bad@example.org\nstop;"] {
+        let file=json!({"format":"peps-mail-users","version":2,"exported_at":0,"users":[
+            {"email":"first@example.com","personal_email":"personal@example.org","onboarding_pending":false},
+            {"email":"member@example.com","personal_email":"personal@example.org","onboarding_pending":false,
+             "forwarding":{"enabled":true,"address":address,"keep_copy":true}}
+        ]});
+        assert!(matches!(backup::process(&i,&app,&s,serde_json::from_value(file).unwrap(),true).await,Err(AppError::BadRequest(_))));
+        assert!(i.storage.export_recovery().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn save_user_settings_checks_conflicts_then_saves_both_without_issuing_a_password_link() {
+    let script = Arc::new(StdMutex::new(String::new()));
+    let read = script.clone();
+    let write = script.clone();
+    let router = Router::new()
+        .route("/mailboxes", get(|| async { Json(json!({"mailboxes":[{"id":"00000000-0000-0000-0000-000000000001","address":"member@example.com"}]})) }))
+        .route("/mailboxes/{id}/sieve", get(move || { let read=read.clone(); async move { Json(json!({"script":read.lock().unwrap().clone(),"managedRulesPresent":false})) } }).put(move |Json(body):Json<Value>| { let write=write.clone(); async move { *write.lock().unwrap()=body["script"].as_str().unwrap().into(); Json(json!({"ok":true})) } }))
+        .route("/sieve/validate", post(|| async { Json(json!({"valid":true})) }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base=format!("http://{}",listener.local_addr().unwrap());
+    let server=tokio::spawn(async move { axum::serve(listener,router).await.unwrap(); });
+    let temp=tempfile::tempdir().unwrap();
+    let mut config=recovery_config("admin@example.com");
+    config.public_url.clear(); // Saving must work before invitation delivery is configured.
+    let i=integration(base,&temp,config);
+    let app=shared_app(&temp);
+    let s=session(&SessionStore::new(Duration::from_secs(3600)),"admin@example.com");
+    let smtp=RecordingSmtp::new();
+    i.storage.set_recovery("member@example.com","old@example.org").unwrap();
+    let token=i.storage.issue_welcome("member@example.com","old@example.org").unwrap().unwrap();
+    let base=json!({"email":"member@example.com","revision":sieve::revision(""),"expected_recovery_email":"old@example.org","personal_email":"new@example.org","forwarding":{"enabled":true,"address":"new@example.org","keep_copy":true}});
+    let mut stale=base.clone();stale["expected_recovery_email"]=json!("someone@example.org");
+    assert!(mailbox_settings::save_inner(&i,&app,&s,&smtp,serde_json::from_value(stale).unwrap()).await.is_err());
+    assert!(script.lock().unwrap().is_empty());
+    let mut invalid=base.clone();invalid["personal_email"]=json!("invalid");
+    assert!(mailbox_settings::save_inner(&i,&app,&s,&smtp,serde_json::from_value(invalid).unwrap()).await.is_err());
+    assert!(script.lock().unwrap().is_empty());
+    let mut invalid_forward=base.clone();invalid_forward["forwarding"]["address"]=json!("member@example.com");
+    assert!(mailbox_settings::save_inner(&i,&app,&s,&smtp,serde_json::from_value(invalid_forward).unwrap()).await.is_err());
+    assert_eq!(i.storage.recovery("member@example.com").unwrap().as_deref(),Some("old@example.org"));
+    let _ = mailbox_settings::save_inner(&i,&app,&s,&smtp,serde_json::from_value(base).unwrap()).await.unwrap();
+    assert_eq!(i.storage.recovery("member@example.com").unwrap().as_deref(),Some("new@example.org"));
+    assert!(sieve::split(&script.lock().unwrap()).unwrap().1.enabled);
+    assert!(i.storage.consume(&token,"reset").is_err());
+    assert!(i.storage.issue("member@example.com","new@example.org","reset",Origin::Admin).unwrap().is_some());
+    assert!(smtp.take().is_empty());
+    let list=mailboxes(Extension(i),Extension(app),Extension(s)).await.unwrap().0;
+    assert_eq!(list["mailboxes"][0]["forwarding_enabled"],true);
+    server.abort();
+}
+
+#[tokio::test]
+async fn mailbox_list_distinguishes_disabled_forwarding_from_unknown_rules_or_provider_failure() {
+    let response = Arc::new(StdMutex::new((axum::http::StatusCode::OK, json!({"script":"", "managedRulesPresent":false}))));
+    let read = response.clone();
+    let router = Router::new()
+        .route("/mailboxes", get(|| async { Json(json!({"mailboxes":[{"id":"00000000-0000-0000-0000-000000000001","address":"member@example.com"}]})) }))
+        .route("/mailboxes/{id}/sieve", get(move || {
+            let read = read.clone();
+            async move {
+                let (status, body) = read.lock().unwrap().clone();
+                (status, Json(body))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap(); });
+    let temp = tempfile::tempdir().unwrap();
+    let i = integration(base, &temp, recovery_config("admin@example.com"));
+    let app = shared_app(&temp);
+    let s = session(&SessionStore::new(Duration::from_secs(3600)), "admin@example.com");
+    for (script, managed, status, expected) in [
+        ("", false, axum::http::StatusCode::OK, json!(false)),
+        ("redirect \"elsewhere@example.org\";", false, axum::http::StatusCode::OK, Value::Null),
+        ("", true, axum::http::StatusCode::OK, Value::Null),
+        ("", false, axum::http::StatusCode::BAD_GATEWAY, Value::Null),
+    ] {
+        *response.lock().unwrap() = (status, json!({"script":script,"managedRulesPresent":managed}));
+        let list = mailboxes(Extension(i.clone()), Extension(app.clone()), Extension(s.clone())).await.unwrap().0;
+        assert_eq!(list["mailboxes"][0]["forwarding_enabled"], expected);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn backup_v2_round_trips_forwarding_and_protects_stale_or_unreadable_rules() {
+    use axum::{http::StatusCode, response::IntoResponse};
+    use http_body_util::BodyExt;
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+    let enabled = sieve::Forwarding { enabled: true, address: "destination@example.org".into(), keep_copy: false };
+    let initial = sieve::replace("", &enabled, "member@example.com").unwrap();
+    let script = Arc::new(StdMutex::new(initial.clone()));
+    let mode = Arc::new(AtomicU8::new(0));
+    let writes = Arc::new(AtomicUsize::new(0));
+    let read = script.clone(); let write = script.clone();
+    let read_mode = mode.clone(); let write_mode = mode.clone(); let count = writes.clone();
+    let router = Router::new()
+        .route("/mailboxes", get(|| async { Json(json!({"mailboxes":[{"id":"00000000-0000-0000-0000-000000000001","address":"member@example.com"}]})) }))
+        .route("/mailboxes/{id}/sieve", get(move || {
+            let read=read.clone(); let mode=read_mode.clone(); async move {
+                if mode.load(Ordering::SeqCst)==1 { return (StatusCode::BAD_GATEWAY, Json(json!({}))); }
+                (StatusCode::OK, Json(json!({"script":read.lock().unwrap().clone(), "managedRulesPresent":mode.load(Ordering::SeqCst)==2})))
+            }
+        }).put(move |Json(body):Json<Value>| {
+            let write=write.clone(); let mode=write_mode.clone(); let count=count.clone(); async move {
+                if mode.load(Ordering::SeqCst)==3 { return (StatusCode::BAD_GATEWAY,Json(json!({}))); }
+                count.fetch_add(1,Ordering::SeqCst);
+                *write.lock().unwrap()=body["script"].as_str().unwrap().into();
+                (StatusCode::OK,Json(json!({"ok":true})))
+            }
+        }))
+        .route("/sieve/validate", post(|| async { Json(json!({"valid":true})) }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base=format!("http://{}",listener.local_addr().unwrap());
+    let server=tokio::spawn(async move { axum::serve(listener,router).await.unwrap(); });
+    let temp=tempfile::tempdir().unwrap();
+    let i=integration(base.clone(),&temp,recovery_config("admin@example.com"));
+    let app=shared_app(&temp);
+    let s=session(&SessionStore::new(Duration::from_secs(3600)),"admin@example.com");
+    i.storage.set_recovery("member@example.com","personal@example.org").unwrap();
+    let response=backup::export(Extension(i.clone()),Extension(app.clone()),Extension(s.clone())).await.unwrap().into_response();
+    let bytes=response.into_body().collect().await.unwrap().to_bytes();
+    let mut file:Value=serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(file["version"],2);
+    assert_eq!(file["users"][0]["forwarding"],json!(enabled));
+    assert!(file["users"][0].get("forwarding_revision").is_none());
+    script.lock().unwrap().clear();
+    let preview=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),false).await.unwrap().0;
+    assert_eq!(preview["rows"][0]["status"],"unchanged");
+    assert_eq!(preview["rows"][0]["forwarding_status"],"ready");
+    assert_eq!(writes.load(Ordering::SeqCst),0);
+    let unreviewed=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),true).await.unwrap().0;
+    assert_eq!(unreviewed["rows"][0]["forwarding_status"],"conflict");
+    file["users"][0]["forwarding_revision"]=preview["rows"][0]["forwarding_revision"].clone();
+    *script.lock().unwrap()=sieve::replace("",&sieve::Forwarding{address:"later@example.org".into(),..enabled.clone()},"member@example.com").unwrap();
+    let stale=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),true).await.unwrap().0;
+    assert_eq!(stale["rows"][0]["forwarding_status"],"conflict");
+    assert_eq!(writes.load(Ordering::SeqCst),0);
+    script.lock().unwrap().clear();
+    let restored=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),true).await.unwrap().0;
+    assert_eq!(restored["rows"][0]["forwarding_status"],"imported");
+    assert_eq!(*script.lock().unwrap(),initial);
+    let repeated=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),true).await.unwrap().0;
+    assert_eq!(repeated["rows"][0]["forwarding_status"],"unchanged");
+    assert_eq!(writes.load(Ordering::SeqCst),1);
+
+    // Version 1 and unknown forwarding never disable an existing rule.
+    let mut old=file.clone(); old["version"]=json!(1);
+    old["users"][0].as_object_mut().unwrap().remove("forwarding");
+    let old_result=backup::process(&i,&app,&s,serde_json::from_value(old).unwrap(),true).await.unwrap().0;
+    assert_eq!(old_result["rows"][0]["forwarding_status"],"not_included");
+    let mut unknown=file.clone(); unknown["users"][0]["forwarding"]=Value::Null;
+    let _=backup::process(&i,&app,&s,serde_json::from_value(unknown).unwrap(),true).await.unwrap();
+    assert_eq!(*script.lock().unwrap(),initial);
+    assert_eq!(writes.load(Ordering::SeqCst),1);
+
+    // Restoring an explicit disabled state removes the app's rule.
+    let mut disabled=file.clone(); disabled["users"][0]["forwarding"]=json!({"enabled":false,"address":"","keep_copy":true});
+    let preview=backup::process(&i,&app,&s,serde_json::from_value(disabled.clone()).unwrap(),false).await.unwrap().0;
+    disabled["users"][0]["forwarding_revision"]=preview["rows"][0]["forwarding_revision"].clone();
+    let restored=backup::process(&i,&app,&s,serde_json::from_value(disabled).unwrap(),true).await.unwrap().0;
+    assert_eq!(restored["rows"][0]["forwarding_status"],"imported");
+    assert!(script.lock().unwrap().is_empty());
+
+    for (failure,expected) in [(1,"unavailable"),(2,"external_rules"),(3,"failed")] {
+        mode.store(failure,Ordering::SeqCst);
+        let result=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),true).await.unwrap().0;
+        assert_eq!(result["rows"][0]["forwarding_status"],expected);
+        assert!(script.lock().unwrap().is_empty());
+    }
+    mode.store(1,Ordering::SeqCst);
+    let failed_preview=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),false).await.unwrap().0;
+    assert_eq!(failed_preview["rows"][0]["forwarding_status"],"unavailable");
+    assert!(failed_preview["rows"][0].get("forwarding_revision").is_none());
+    let response=backup::export(Extension(i.clone()),Extension(app.clone()),Extension(s.clone())).await.unwrap().into_response();
+    let bytes=response.into_body().collect().await.unwrap().to_bytes();
+    let exported:Value=serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(exported["users"][0]["forwarding"],Value::Null);
+    mode.store(0,Ordering::SeqCst);
+    *script.lock().unwrap()="redirect \"external@example.org\";".into();
+    let external=backup::process(&i,&app,&s,serde_json::from_value(file.clone()).unwrap(),true).await.unwrap().0;
+    assert_eq!(external["rows"][0]["forwarding_status"],"external_rules");
+    assert_eq!(*script.lock().unwrap(),"redirect \"external@example.org\";");
+    script.lock().unwrap().clear();
+    let mut conflict=file.clone(); conflict["users"][0]["personal_email"]=json!("someone@example.org");
+    let result=backup::process(&i,&app,&s,serde_json::from_value(conflict).unwrap(),true).await.unwrap().0;
+    assert_eq!(result["rows"][0]["status"],"conflict");
+    assert_eq!(result["rows"][0]["forwarding_status"],"owner_conflict");
+    assert!(script.lock().unwrap().is_empty());
+
+    // A partial import reports the local success separately from a provider failure.
+    let other_temp=tempfile::tempdir().unwrap();
+    let other=integration(base,&other_temp,recovery_config("admin@example.com"));
+    mode.store(3,Ordering::SeqCst);
+    let partial=backup::process(&other,&app,&s,serde_json::from_value(file).unwrap(),true).await.unwrap().0;
+    assert_eq!(partial["rows"][0]["status"],"imported");
+    assert_eq!(partial["rows"][0]["forwarding_status"],"failed");
+    assert_eq!(other.storage.recovery("member@example.com").unwrap().as_deref(),Some("personal@example.org"));
+    server.abort();
 }

@@ -4,6 +4,7 @@ pub mod config;
 mod emails;
 mod onboarding;
 mod backup;
+mod mailbox_settings;
 mod sieve;
 mod storage;
 
@@ -152,7 +153,7 @@ pub fn router(config: config::Config, app: &AppConfig) -> Result<Router, AppErro
     let protected = Router::new()
         .route("/mailboxes", get(mailboxes).post(create_mailbox))
         .route("/mailboxes/delete", post(delete_mailbox))
-        .route("/settings", get(settings))
+        .route("/settings", get(settings).put(mailbox_settings::save))
         .route("/forwarding", put(forwarding))
         .route("/recovery", post(admin_recovery))
         .route("/invitations", post(send_invitation))
@@ -393,17 +394,22 @@ async fn mailboxes(
     Extension(app): Extension<Arc<AppConfig>>,
     Extension(s): Extension<SessionState>,
 ) -> Result<Json<Value>, AppError> {
-    let list: Vec<_> = i
-        .client
-        .mailboxes()
-        .await?
-        .into_iter()
-        .filter(|m| target(&i, &app, &m.address).is_ok())
-        .map(|m| {
-            let protected = is_other_admin(&i, &s.email, &m.address);
-            json!({"id":m.id,"address":m.address,"protected":protected})
-        })
-        .collect();
+    use futures::StreamExt;
+    let mailboxes = i.client.mailboxes().await?.into_iter()
+        .filter(|m| target(&i, &app, &m.address).is_ok()).collect::<Vec<_>>();
+    let list: Vec<_> = futures::stream::iter(mailboxes).map(|m| {
+        let i = i.clone();
+        let actor = s.email.clone();
+        async move {
+            let protected = is_other_admin(&i, &actor, &m.address);
+            let forwarding_enabled = match tokio::time::timeout(Duration::from_secs(5), i.client.script(m.id)).await {
+                Ok(Ok(script)) if !script.managed_rules_present => sieve::split(&script.script).ok()
+                    .and_then(|(original, forwarding)| if forwarding.enabled { Some(true) } else if original.trim().is_empty() { Some(false) } else { None }),
+                _ => None,
+            };
+            json!({"id":m.id,"address":m.address,"protected":protected,"forwarding_enabled":forwarding_enabled})
+        }
+    }).buffered(4).collect().await;
     let domains: Vec<_> = i
         .config
         .domains
@@ -477,34 +483,18 @@ async fn forwarding_inner(
     let (previous, saved_rule) = {
         let _lock = i.lock(&email).await;
         let id = i.client.mailbox(&email).await?;
-        let current = i.client.script(id).await?;
-        if current.managed_rules_present {
-            return Err(AppError::BadRequest("This mailbox has rules managed by FranklyMail Agentic Inbox. Manage them in FranklyMail to avoid replacing them.".into()));
-        }
-        if sieve::revision(&current.script) != body.revision {
-            return Err(AppError::BadRequest(
-                "Server rules changed. Refresh settings before saving.".into(),
-            ));
-        }
-        let (_, previous) = sieve::split(&current.script)?;
-        let next = sieve::replace(&current.script, &body.forwarding, &email)?;
-        if next != current.script {
-            i.client.save_script(id, &next).await?;
-        }
-        let saved = i.client.script(id).await?;
-        if saved.script != next {
-            return Err(AppError::ServiceUnavailable(
-                "The server did not confirm the saved rule. Refresh settings before retrying."
-                    .into(),
-            ));
-        }
-        (previous, sieve::split(&next)?.1)
+        mailbox_settings::save_forwarding(i, id, &email, &body.revision, &body.forwarding).await?
     };
+    notify_forwarding_change(i, app, smtp, &email, &previous, &saved_rule, body.language).await;
+    Ok(Json(json!({"ok":true})))
+}
+
+async fn notify_forwarding_change(i: &Integration, app: &AppConfig, smtp: &dyn SmtpClient, email: &str, previous: &sieve::Forwarding, saved_rule: &sieve::Forwarding, language: Language) {
     // Tell the owner when mail starts going somewhere new. Redirect rules may
     // forward the notice itself, so the recovery address is told as well.
     if saved_rule.enabled && (!previous.enabled || previous != saved_rule) {
-        let mut recipients = vec![email.clone()];
-        recipients.extend(i.storage.recovery(&email).ok().flatten());
+        let mut recipients = vec![email.to_string()];
+        recipients.extend(i.storage.recovery(email).ok().flatten());
         notify(
             i,
             app,
@@ -513,13 +503,12 @@ async fn forwarding_inner(
                 address: &saved_rule.address,
                 keep_copy: saved_rule.keep_copy,
             },
-            &email,
+            email,
             &recipients,
-            body.language,
+            language,
         )
         .await;
     }
-    Ok(Json(json!({"ok":true})))
 }
 
 fn validate_password(password: &str) -> Result<(), AppError> {

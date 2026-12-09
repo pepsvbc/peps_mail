@@ -66,12 +66,12 @@ async fn disabled_integration_has_no_private_routes_or_storage() {
 }
 
 #[tokio::test]
-async fn own_forwarding_and_onboarding_require_authentication_and_csrf() {
+async fn mailbox_mutations_require_authentication_and_csrf() {
     let temp = TempDir::new().unwrap();
     let store = test_store();
-    let (browser, account, token) = setup_test_account(&store, "member@example.com");
+    let (browser, account, token) = setup_test_account(&store, "admin@example.com");
     let router = app(&temp, true, store);
-    for (method, path) in [("GET", "/account/settings"), ("PUT", "/account/forwarding"), ("POST", "/account/onboarding")] {
+    for (method, path) in [("GET", "/account/settings"), ("PUT", "/account/forwarding"), ("POST", "/account/onboarding"), ("PUT", "/settings")] {
         let response = router.clone().oneshot(Request::builder().method(method)
             .uri(format!("/api/integrations/franklymail{path}"))
             .header("content-type", "application/json")
@@ -99,6 +99,7 @@ async fn non_admin_cannot_read_or_mutate_provider_settings() {
     let router = app(&temp, true, store);
     for (method, path, body) in [
         ("GET", "/mailboxes", ""),
+        ("PUT", "/settings", "{}"),
         ("GET", "/users/export", ""),
         ("POST", "/users/import/preview", "{}"),
         ("POST", "/users/import", "{}"),

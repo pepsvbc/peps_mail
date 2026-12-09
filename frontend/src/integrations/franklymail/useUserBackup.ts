@@ -3,12 +3,18 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiGet, apiPost } from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
-import { ROOT } from "./hooks";
+import { ROOT, type Forwarding } from "./hooks";
 
-export interface BackupUser { email: string; personal_email: string; onboarding_pending: boolean }
-export interface UserBackup { format: "peps-mail-users"; version: 1; exported_at: number; users: BackupUser[] }
+export interface BackupUser { email: string; personal_email: string; onboarding_pending: boolean; forwarding?: Forwarding | null; forwarding_revision?: string }
+export interface UserBackup { format: "peps-mail-users"; version: 1 | 2; exported_at: number; users: BackupUser[] }
 export type ImportStatus = "ready" | "imported" | "unchanged" | "conflict" | "protected" | "unknown_mailbox";
-export interface ImportReport { rows: (BackupUser & { status: ImportStatus })[] }
+export type ForwardingImportStatus = "not_included" | "ready" | "imported" | "unchanged" | "conflict" | "owner_conflict" | "protected" | "unknown_mailbox" | "external_rules" | "unavailable" | "failed";
+export interface ImportReport { rows: (BackupUser & { status: ImportStatus; forwarding_status?: ForwardingImportStatus })[] }
+
+export function reviewedBackup(backup: UserBackup, report: ImportReport): UserBackup {
+  return { ...backup, users: report.rows.map(({ email, personal_email, onboarding_pending, forwarding, forwarding_revision }) =>
+    ({ email, personal_email, onboarding_pending, forwarding, forwarding_revision })) };
+}
 
 export function useUserBackup() {
   const account = useAuthStore(s => s.activeAccountId);
@@ -29,7 +35,7 @@ export async function readUserBackup(file: File): Promise<UserBackup> {
   catch { throw new Error("Invalid or unsupported user backup"); }
   if (!value || typeof value !== "object") throw new Error("Invalid or unsupported user backup");
   const data = value as Record<string, unknown>;
-  if (data.format !== "peps-mail-users" || data.version !== 1 || !Array.isArray(data.users) || data.users.length > 1000) {
+  if (data.format !== "peps-mail-users" || (data.version !== 1 && data.version !== 2) || !Array.isArray(data.users) || data.users.length > 1000) {
     throw new Error("Invalid or unsupported user backup");
   }
   // The server validates every field, address and permission before preview and apply.

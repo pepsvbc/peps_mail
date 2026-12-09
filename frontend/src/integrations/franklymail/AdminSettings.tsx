@@ -2,7 +2,8 @@
 
 import { useState, type ReactNode, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
-import { ChevronRight, Loader2, Plus, RefreshCw, Search, Trash2, UserRound, Users, X } from "lucide-react";
+import { ChevronRight, Loader2, Plus, RefreshCw, Search, Trash2, UserRound, Users, X, Forward, CircleHelp } from "lucide-react";
+import { useIsMutating } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -53,7 +54,18 @@ function AddUserDialog({ domains, addresses, recoveryEnabled, onClose }: { domai
   function submit(e: FormEvent) {
     e.preventDefault();
     if (!canCreate) return;
-    create.mutate({ email, personal_email: personal.trim(), forward_to_personal: forwardToPersonal, send_invitation: sendInvitation && recoveryEnabled }, { onSuccess: onClose });
+    create.mutate({ email, personal_email: personal.trim(), forward_to_personal: forwardToPersonal, send_invitation: sendInvitation && recoveryEnabled }, {
+      onSuccess: result => { if (result.forwarding_configured !== false) onClose(); },
+    });
+  }
+  if (create.isSuccess && create.data.forwarding_configured === false) {
+    return <UserDialog title={t("Mailbox created")} description={email} onClose={onClose}>
+      <div className="space-y-4">
+        <p role="alert" className="text-sm text-amber-700 dark:text-amber-400">{t("The mailbox was created, but forwarding could not be confirmed. Open Manage user, check the destination and save forwarding again.")}</p>
+        <p className="text-sm text-muted-foreground">{t(create.data.invitation_sent ? "The welcome invitation was sent." : "No welcome invitation was sent.")}</p>
+        <div className="flex justify-end"><Button onClick={onClose}>{t("Close")}</Button></div>
+      </div>
+    </UserDialog>;
   }
   return <UserDialog title={t("Add user")} description={t("Create a mailbox and invite its owner now or later.")} onClose={onClose} busy={create.isPending}>
     <form onSubmit={submit} className="space-y-5">
@@ -100,13 +112,15 @@ function AddUserDialog({ domains, addresses, recoveryEnabled, onClose }: { domai
 function ManageUserDialog({ user, recoveryEnabled, onClose }: { user: Mailbox; recoveryEnabled: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const activeEmail = useAuthStore((s) => s.accounts.find((a) => a.id === s.activeAccountId)?.email);
+  const accountId = useAuthStore(s => s.activeAccountId);
+  const saving = useIsMutating({ mutationKey: ["franklymail", accountId, "admin-mutation"] }) > 0;
   const [deleting, setDeleting] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const remove = useDeleteMailbox();
   const isSelf = activeEmail?.toLowerCase() === user.address.toLowerCase();
   const locked = user.protected === true;
   const confirmed = confirmation.trim().toLowerCase() === user.address.toLowerCase();
-  return <UserDialog title={t(deleting ? "Delete user" : "Manage user")} description={user.address} onClose={onClose} busy={remove.isPending}>
+  return <UserDialog title={t(deleting ? "Delete user" : "Manage user")} description={user.address} onClose={onClose} busy={remove.isPending || saving}>
     {deleting ? <form className="space-y-4" onSubmit={(e) => {
       e.preventDefault();
       if (confirmed && !isSelf && !locked && !remove.isPending) remove.mutate({ email: user.address, mailbox_id: user.id, confirmation }, { onSuccess: onClose });
@@ -122,7 +136,7 @@ function ManageUserDialog({ user, recoveryEnabled, onClose }: { user: Mailbox; r
     </form> : <div className="space-y-6">
       <SelectedMailbox email={user.address} recoveryEnabled={recoveryEnabled} />
       <div className="space-y-2 border-t border-border pt-5">
-        <Button variant="destructive" disabled={isSelf || locked} onClick={() => setDeleting(true)}><Trash2 className="size-4" aria-hidden />{t("Delete user")}</Button>
+        <Button variant="destructive" disabled={isSelf || locked || saving} onClick={() => setDeleting(true)}><Trash2 className="size-4" aria-hidden />{t("Delete user")}</Button>
         {isSelf && <p className="text-sm text-muted-foreground">{t("You cannot delete the account you are currently using")}</p>}
         {locked && !isSelf && <p className="text-sm text-muted-foreground">{t("Only its owner can change another administrator's mailbox.")}</p>}
       </div>
@@ -169,6 +183,10 @@ export function AdminSettings() {
                 <button type="button" aria-label={t("Manage {email}", { email: user.address })} onClick={() => setSelected(user)} className="flex w-full items-center gap-3 p-4 text-left transition-colors hover:bg-accent/50">
                   <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"><UserRound className="size-4" aria-hidden /></span>
                   <span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{user.address}</span><span className="mt-0.5 block text-xs text-muted-foreground">{t("Password recovery and forwarding")}</span></span>
+                  <span role="img" aria-label={t(user.forwarding_enabled === true ? "Forwarding enabled" : user.forwarding_enabled === false ? "Forwarding disabled" : "Forwarding status unknown")} title={t(user.forwarding_enabled === true ? "Forwarding enabled" : user.forwarding_enabled === false ? "Forwarding disabled" : "Forwarding status unknown")}
+                    className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${user.forwarding_enabled === true ? "bg-violet-500/10 text-violet-600 dark:text-violet-400" : "bg-muted text-muted-foreground"}`}>
+                    {user.forwarding_enabled == null ? <CircleHelp className="size-4" aria-hidden /> : <Forward className="size-4" aria-hidden />}
+                  </span>
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                 </button>
               </li>)}</ul> : <div className="rounded-lg border border-dashed border-border px-4 py-10 text-center">

@@ -7,7 +7,7 @@ import { getLanguage, translate } from "@/lib/i18n";
 import { toast } from "sonner";
 
 export const ROOT = "/integrations/franklymail";
-export interface Mailbox { id: string; address: string; protected?: boolean }
+export interface Mailbox { id: string; address: string; protected?: boolean; forwarding_enabled?: boolean | null }
 export interface Forwarding { enabled: boolean; address: string; keep_copy: boolean }
 export interface Settings {
   forwarding: Forwarding;
@@ -53,8 +53,10 @@ export function useMailboxSettings(email: string) {
   });
 }
 export function useFranklyMutation(path: string, method: "POST" | "PUT" = "POST") {
+  const account = useAuthStore(s => s.activeAccountId);
   const queryClient = useQueryClient();
   return useMutation({
+    mutationKey: ["franklymail", account, "admin-mutation"],
     mutationFn: (body: Record<string, unknown>) => {
       const localized = { ...body, language: getLanguage() };
       return method === "PUT" ? apiPut<{ forwarding_configured?: boolean; invitation_sent?: boolean }>(`${ROOT}${path}`, localized) : apiPost<{ forwarding_configured?: boolean; invitation_sent?: boolean }>(`${ROOT}${path}`, localized);
@@ -65,7 +67,7 @@ export function useFranklyMutation(path: string, method: "POST" | "PUT" = "POST"
       if (result.forwarding_configured === false) {
         toast.warning(translate(invitationSent ? "Mailbox created and invitation sent, but forwarding could not be confirmed. Open Manage user to check it." : "Mailbox created without sending email, but forwarding could not be confirmed. Open Manage user to check it."), { duration: 12_000 });
       } else {
-        toast.success(translate(path === "/forwarding" ? "Forwarding saved on FranklyMail" : path === "/mailboxes" ? (invitationSent ? "Mailbox created and welcome email sent" : "Mailbox created without sending email") : path === "/invitations" ? "Invitation sent. It expires in 24 hours." : "Password link sent"));
+        toast.success(translate(path === "/settings" ? "User settings saved" : path === "/forwarding" ? "Forwarding saved on FranklyMail" : path === "/mailboxes" ? (invitationSent ? "Mailbox created and welcome email sent" : "Mailbox created without sending email") : path === "/invitations" ? "Invitation sent. It expires in 24 hours." : "Password link sent"));
       }
     },
     onError: (error) => toast.error(error.message),

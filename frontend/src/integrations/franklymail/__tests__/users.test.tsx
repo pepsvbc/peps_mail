@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdminSettings } from "../AdminSettings";
-import { apiGet, apiPost } from "@/lib/api";
+import { apiGet, apiPost, apiPut } from "@/lib/api";
 import { useAuthStore } from "@/stores/useAuthStore";
 import { toast } from "sonner";
 import { useLanguageStore } from "@/lib/i18n";
@@ -22,10 +22,57 @@ beforeEach(() => {
     forwarding: { enabled: false, address: "", keep_copy: true }, revision: "revision", existing_rules: false, externally_managed: false, recovery_email: "personal@elsewhere.org",
   } : { mailboxes: [{ id: "1", address: "alice@example.com" }, { id: "2", address: "bob@example.com" }], domains: ["example.com"], recovery_enabled: recoveryEnabled });
   vi.mocked(apiPost).mockResolvedValue({ ok: true });
+  vi.mocked(apiPut).mockResolvedValue({ ok: true });
 });
 afterEach(cleanup);
 
 describe("user management", () => {
+  it("shows enabled, disabled and unknown forwarding before opening a user", async () => {
+    vi.mocked(apiGet).mockResolvedValue({ mailboxes: [
+      { id: "1", address: "on@example.com", forwarding_enabled: true },
+      { id: "2", address: "off@example.com", forwarding_enabled: false },
+      { id: "3", address: "unknown@example.com", forwarding_enabled: null },
+    ], domains: ["example.com"], recovery_enabled: true });
+    mount();
+    const on = await screen.findByRole("button", { name: "Manage on@example.com" });
+    expect(within(on).getByRole("img", { name: "Forwarding enabled" }).className).toContain("text-violet-600");
+    expect(within(screen.getByRole("button", { name: "Manage off@example.com" })).getByRole("img", { name: "Forwarding disabled" }).className).toContain("text-muted-foreground");
+    expect(within(screen.getByRole("button", { name: "Manage unknown@example.com" })).getByRole("img", { name: "Forwarding status unknown" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("saves personal address and forwarding together without sending an invitation or reset link", async () => {
+    recoveryEnabled = false;
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage alice@example.com" }));
+    const dialog = screen.getByRole("dialog");
+    const personal = await within(dialog).findByLabelText("Personal email");
+    expect((within(dialog).getByRole("button", { name: "Save user settings" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(personal, { target: { value: "new@example.org" } });
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "Enable forwarding" }));
+    fireEvent.change(within(dialog).getByLabelText("Forward to"), { target: { value: "new@example.org" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save user settings" }));
+    await waitFor(() => expect(apiPut).toHaveBeenCalledExactlyOnceWith("/integrations/franklymail/settings", {
+      email: "alice@example.com", revision: "revision", expected_recovery_email: "personal@elsewhere.org", personal_email: "new@example.org",
+      forwarding: { enabled: true, address: "new@example.org", keep_copy: true }, language: "en",
+    }));
+    expect(apiPost).not.toHaveBeenCalled();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("User settings saved"));
+    expect(apiGet).toHaveBeenCalledWith("/integrations/franklymail/mailboxes", { accountId: "admin" });
+  });
+
+  it("keeps edits and reports an unsuccessful save", async () => {
+    vi.mocked(apiPut).mockRejectedValue(new Error("Server rules changed. Refresh settings before saving."));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage alice@example.com" }));
+    const input = await screen.findByLabelText("Personal email");
+    fireEvent.change(input, { target: { value: "new@example.org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save user settings" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Server rules changed");
+    expect((input as HTMLInputElement).value).toBe("new@example.org");
+    expect(apiPost).not.toHaveBeenCalled();
+  });
+
   it("keeps a saved personal address visible when email delivery is not configured", async () => {
     recoveryEnabled = false;
     mount();
@@ -33,8 +80,8 @@ describe("user management", () => {
     const dialog = await screen.findByRole("dialog", { name: "Manage user" });
     const input = await within(dialog).findByLabelText("Personal email") as HTMLInputElement;
     expect(input.value).toBe("personal@elsewhere.org");
-    expect(input.readOnly).toBe(true);
-    expect(within(dialog).queryByRole("button", { name: "Save address and send password link" })).toBeNull();
+    expect(input.readOnly).toBe(false);
+    expect(within(dialog).queryByRole("button", { name: "Send password link" })).toBeNull();
     fireEvent.submit(input.closest("form")!);
     expect(apiPost).not.toHaveBeenCalled();
   });
@@ -79,6 +126,16 @@ describe("user management", () => {
     await waitFor(() => failedForwarding
       ? expect(toast.warning).toHaveBeenCalledWith("Mailbox created without sending email, but forwarding could not be confirmed. Open Manage user to check it.", { duration: 12_000 })
       : expect(toast.success).toHaveBeenCalledWith("Mailbox created without sending email"));
+    if (failedForwarding) {
+      const result = await screen.findByRole("dialog", { name: "Mailbox created" });
+      expect(within(result).getByRole("alert").textContent).toContain("forwarding could not be confirmed");
+      expect(within(result).getByText("No welcome invitation was sent.")).toBeTruthy();
+      expect(within(result).queryByRole("button", { name: "Create user" })).toBeNull();
+      fireEvent.click(within(result).getAllByRole("button", { name: "Close" }).at(-1)!);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } else {
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    }
   });
 
   it.each([false, true])("sends a saved user's invitation later and handles failure=%s", async (failure) => {
@@ -237,8 +294,8 @@ describe("user management", () => {
     const dialog = await screen.findByRole("dialog", { name: "Manage user" });
     expect(await within(dialog).findByText(/Only its owner can change its recovery address or forwarding/)).toBeTruthy();
     expect((within(dialog).getByLabelText("Personal email") as HTMLInputElement).disabled).toBe(true);
-    expect((within(dialog).getByRole("button", { name: "Save address and send password link" }) as HTMLButtonElement).disabled).toBe(true);
-    expect((within(dialog).getByRole("button", { name: "Save forwarding" }).closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
+    expect((within(dialog).getByRole("button", { name: "Send password link" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(dialog).getByRole("checkbox", { name: "Enable forwarding" }).closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
     expect((within(dialog).getByRole("button", { name: "Delete user" }) as HTMLButtonElement).disabled).toBe(true);
     expect(apiPost).not.toHaveBeenCalled();
   });

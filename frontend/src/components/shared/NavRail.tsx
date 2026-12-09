@@ -181,8 +181,6 @@ export function NavRail() {
           </span>
         </button>
 
-        <div className="mb-2"><AccountSwitcher compact /></div>
-
         {/* Top actions */}
         <div className="flex flex-col items-center gap-1">
           <NavButton
@@ -266,6 +264,7 @@ export function NavRail() {
             label={t("Logout")}
             onClick={handleLogout}
           />
+          <AccountSwitcher compact />
         </div>
 
       </nav>
