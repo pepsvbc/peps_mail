@@ -120,19 +120,21 @@ describe("account Inbox counts", () => {
     expect(mockAuthState.setActiveAccount).not.toHaveBeenCalled();
   });
 
-  it("keeps the other Inbox unread number without the Other inbox prefix", () => {
+  it("shows the active Inbox count and follows the selected account", () => {
+    mockUnreadCounts.a1.count = 0;
+    mockUnreadCounts.a2.count = 47;
     const { rerender } = render(<AccountSwitcher />);
 
     const trigger = screen.getByRole("button", { name: /admin@example.com/i });
-    expect(within(trigger).getByTitle("Unread messages in other inboxes").textContent).toBe("7 unread");
+    expect(within(trigger).getByTitle("Unread messages in this inbox").textContent).toBe("0 unread");
     expect(screen.queryByText(/Other inbox/)).toBeNull();
     expect(mockAuthState.setActiveAccount).not.toHaveBeenCalled();
 
     mockAuthState.activeAccountId = "a2";
     rerender(<AccountSwitcher />);
-    expect(within(screen.getByRole("button", { name: /ops@example.com/i })).getByTitle("Unread messages in other inboxes").textContent).toBe("3 unread");
+    expect(within(screen.getByRole("button", { name: /ops@example.com/i })).getByTitle("Unread messages in this inbox").textContent).toBe("47 unread");
     act(() => useLanguageStore.getState().setLanguage("fr"));
-    expect(screen.getByTitle("Messages non lus dans les autres boîtes de réception").textContent).toBe("3 non lus");
+    expect(screen.getByTitle("Messages non lus dans cette boîte de réception").textContent).toBe("47 non lus");
   });
 
   it("shows a separate unread count for each account in the menu", () => {
@@ -145,20 +147,27 @@ describe("account Inbox counts", () => {
   });
 
   it("shows a known empty Inbox as zero", () => {
-    mockUnreadCounts.a2.count = 0;
+    mockUnreadCounts.a1.count = 0;
     render(<AccountSwitcher />);
-    expect(screen.getByTitle("Unread messages in other inboxes").textContent).toBe("0 unread");
+    expect(screen.getByTitle("Unread messages in this inbox").textContent).toBe("0 unread");
     fireEvent.click(screen.getByRole("button", { name: /admin@example.com/i }));
     expect(screen.getByLabelText("0 unread messages in Inbox").textContent).toBe("0");
   });
 
   it.each([false, true])("does not present an unknown Inbox count as zero (error=%s)", (isError) => {
-    mockUnreadCounts.a2 = { count: undefined, isLoading: !isError, isError };
+    mockUnreadCounts.a1 = { count: undefined, isLoading: !isError, isError };
     render(<AccountSwitcher />);
-    expect(screen.getByTitle("Unread messages in other inboxes").textContent).toBe(isError ? "—" : "…");
+    expect(screen.getByTitle("Unread messages in this inbox").textContent).toBe(isError ? "—" : "…");
     fireEvent.click(screen.getByRole("button", { name: /admin@example.com/i }));
     expect(screen.queryByLabelText("0 unread messages in Inbox")).toBeNull();
     expect(screen.getByLabelText(isError ? "Unread Inbox count unavailable" : "Checking unread Inbox count")).toBeTruthy();
+  });
+
+  it("does not mix an inactive account's error into the active count", () => {
+    mockUnreadCounts.a1.count = 47;
+    mockUnreadCounts.a2 = { count: undefined, isLoading: false, isError: true };
+    render(<AccountSwitcher />);
+    expect(screen.getByTitle("Unread messages in this inbox").textContent).toBe("47 unread");
   });
 
   it("keeps unread caches when switching accounts while removing mailbox caches", async () => {

@@ -60,7 +60,7 @@ export const sharedMessages: Record<string, string> = {
   "Unread Inbox count unavailable": "Nombre de messages non lus indisponible",
   "{count} unread": "{count} non lus",
   "{count} unread message": "{count} message non lu",
-  "Unread messages in other inboxes": "Messages non lus dans les autres boîtes de réception",
+  "Unread messages in this inbox": "Messages non lus dans cette boîte de réception",
   "Checking unread Inbox count": "Vérification du nombre de messages non lus",
   "Sign out this account": "Déconnecter ce compte",
   "Add account": "Ajouter un compte",
