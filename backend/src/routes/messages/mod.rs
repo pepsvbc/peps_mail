@@ -145,7 +145,6 @@ pub async fn list_messages(
 
                 // Spawn background task to fetch the remaining older headers.
                 if recent_start > 1 {
-                    let remaining_range = format!("1:{}", recent_start - 1);
                     tokio::spawn(sync_remaining_headers(BackgroundSyncParams {
                         creds,
                         folder: folder.clone(),
@@ -154,23 +153,14 @@ pub async fn list_messages(
                         user_hash: session.user_hash.clone(),
                         search_engine: search_engine.clone(),
                         event_bus: event_bus.clone(),
-                        uid_range: remaining_range,
                         uid_validity: status.uid_validity,
                         exists: status.exists,
                     }));
                     syncing = true;
                 }
             } else {
-                // Stale cache: we have some cached data — determine new UIDs.
-                let max_cached_uid = db::messages::max_uid(&conn, &folder)
-                    .map_err(|e| AppError::InternalError(format!("Database error: {e}")))?;
-                let uid_range = if max_cached_uid > 0 {
-                    format!("{}:*", max_cached_uid + 1)
-                } else {
-                    "1:*".to_string()
-                };
-
-                // Return cached data immediately, sync incrementally in background.
+                // Stale cache: return cached data immediately and fetch the
+                // missing headers in the background, newest first.
                 db::folders::update_folder_status(&conn, &folder, status.uid_validity, status.exists)
                     .map_err(|e| AppError::InternalError(format!("Database error: {e}")))?;
 
@@ -182,7 +172,6 @@ pub async fn list_messages(
                     user_hash: session.user_hash.clone(),
                     search_engine: search_engine.clone(),
                     event_bus: event_bus.clone(),
-                    uid_range,
                     uid_validity: status.uid_validity,
                     exists: status.exists,
                 }));
@@ -325,85 +314,111 @@ struct BackgroundSyncParams {
     user_hash: String,
     search_engine: Arc<SearchEngine>,
     event_bus: Arc<EventBus>,
-    uid_range: String,
     uid_validity: u32,
     exists: u32,
 }
 
-/// Background task: fetch remaining headers for a folder and notify the
-/// frontend via EventBus when done. All errors are logged but non-fatal.
+/// Headers per background FETCH. The list refreshes after each batch, so the
+/// newest messages appear first instead of after the whole folder.
+const SYNC_BATCH: usize = 100;
+
+/// Folders with a background sync in progress, per user. A new request does
+/// not start a second sync of the same folder.
+static SYNCS_IN_FLIGHT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(String, String)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct SyncInFlight((String, String));
+impl SyncInFlight {
+    fn claim(user_hash: &str, folder: &str) -> Option<Self> {
+        let key = (user_hash.to_string(), folder.to_string());
+        let claimed = SYNCS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key.clone());
+        // Build the guard only after the lock is released: dropping an unused
+        // guard would remove the entry, and its Drop takes the same lock.
+        claimed.then(|| Self(key))
+    }
+}
+impl Drop for SyncInFlight {
+    fn drop(&mut self) {
+        SYNCS_IN_FLIGHT
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+    }
+}
+
+/// Compact IMAP UID set (`1:3,7`) for the given UIDs.
+fn uid_set(uids: &[u32]) -> String {
+    let mut sorted = uids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let start = sorted[i];
+        while i + 1 < sorted.len() && sorted[i + 1] == sorted[i] + 1 {
+            i += 1;
+        }
+        parts.push(if sorted[i] == start { start.to_string() } else { format!("{start}:{}", sorted[i]) });
+        i += 1;
+    }
+    parts.join(",")
+}
+
+/// UIDs on the server that are not cached yet, newest first. Comparing the
+/// full UID lists also fills gaps an interrupted sync left behind.
+fn missing_uids_newest_first(server: &[u32], cached: &std::collections::HashSet<u32>) -> Vec<u32> {
+    let mut missing: Vec<u32> = server.iter().copied().filter(|uid| !cached.contains(uid)).collect();
+    missing.sort_unstable_by(|a, b| b.cmp(a));
+    missing.dedup();
+    missing
+}
+
+/// Background task: fetch the headers missing from the cache, newest first,
+/// storing each batch and notifying the frontend via EventBus as it goes.
+/// All errors are logged but non-fatal.
 async fn sync_remaining_headers(params: BackgroundSyncParams) {
     let BackgroundSyncParams {
         creds, folder, imap_client, config, user_hash,
-        search_engine, event_bus, uid_range, uid_validity, exists,
+        search_engine, event_bus, uid_validity, exists,
     } = params;
+    let Some(_in_flight) = SyncInFlight::claim(&user_hash, &folder) else {
+        tracing::debug!(folder = %folder, "Background sync: already running");
+        return;
+    };
     let result: Result<(), String> = (async {
-        tracing::info!(folder = %folder, uid_range = %uid_range, "Background sync: fetching remaining headers");
-
-        let headers = imap_client
-            .fetch_headers(&creds, &folder, &uid_range)
+        let server_uids: Vec<u32> = imap_client
+            .fetch_uids_and_flags(&creds, &folder)
             .await
-            .map_err(|e| format!("IMAP error: {e}"))?;
+            .map_err(|e| format!("IMAP error: {e}"))?
+            .into_iter()
+            .map(|(uid, _)| uid)
+            .collect();
 
-        tracing::info!(folder = %folder, fetched = headers.len(), "Background sync: fetched headers");
-
-        if headers.is_empty() {
-            return Ok(());
-        }
-
-        // Open a fresh DB connection (can't share across threads).
         let conn = db::pool::open_user_db(&config.data_dir, &user_hash)
             .map_err(|e| format!("Database error: {e}"))?;
+        let cached: std::collections::HashSet<u32> = db::messages::get_all_uids_and_flags(&conn, &folder)
+            .map_err(|e| format!("Database error: {e}"))?
+            .into_iter()
+            .map(|(uid, _)| uid)
+            .collect();
+        let missing = missing_uids_newest_first(&server_uids, &cached);
 
-        for header in &headers {
-            let from_address = header.from.first().map(|a| a.address.as_str()).unwrap_or("");
-            let from_name = header.from.first().and_then(|a| a.name.as_deref()).unwrap_or("");
-            let to_json = serde_json::to_string(&header.to).unwrap_or_else(|_| "[]".to_string());
-            let cc_json = serde_json::to_string(&header.cc).unwrap_or_else(|_| "[]".to_string());
-            let subject = header.subject.as_deref().unwrap_or("");
-            let date = header.date.as_deref().unwrap_or("");
-            let flags_csv = header.flags.join(",");
+        tracing::info!(folder = %folder, missing = missing.len(), "Background sync: fetching missing headers, newest first");
 
-            db::messages::upsert_message(
-                &conn, &folder, header.uid,
-                header.message_id.as_deref(), header.in_reply_to.as_deref(),
-                header.references.as_deref(), subject, from_address, from_name,
-                &to_json, &cc_json, date, &flags_csv, header.size,
-                header.has_attachments, "", header.reaction.as_deref(),
-            )
-            .map_err(|e| format!("Database error: {e}"))?;
-
-            // Populate denormalized known_addresses table.
-            db::known_addresses::populate_known_addresses(&conn, from_address, from_name, &to_json, &cc_json)
-                .map_err(|e| format!("Known addresses error: {e}"))?;
-        }
-
-        // Index for search.
-        if !UserIndex::is_excluded_folder(&folder)
-            && let Ok(user_index) = search_engine.open_user_index(&user_hash)
-        {
-            let indexable: Vec<IndexableMessage> = headers
-                .iter()
-                .map(|h| {
-                    let from_address = h.from.first().map(|a| a.address.as_str()).unwrap_or("");
-                    let from_name = h.from.first().and_then(|a| a.name.as_deref()).unwrap_or("");
-                    let subject = h.subject.as_deref().unwrap_or("");
-                    let date = h.date.as_deref().unwrap_or("");
-                    let to_json = serde_json::to_string(&h.to).unwrap_or_else(|_| "[]".to_string());
-                    IndexableMessage {
-                        uid: h.uid,
-                        folder: folder.clone(),
-                        subject: subject.to_string(),
-                        from_address: from_address.to_string(),
-                        from_name: from_name.to_string(),
-                        to_addresses: to_json,
-                        body_text: String::new(),
-                        date_epoch: crate::db::messages::parse_date_to_epoch_public(date),
-                        has_attachments: h.has_attachments,
-                    }
-                })
-                .collect();
-            let _ = user_index.index_messages_batch(&indexable);
+        for batch in missing.chunks(SYNC_BATCH) {
+            let headers = imap_client
+                .fetch_headers(&creds, &folder, &uid_set(batch))
+                .await
+                .map_err(|e| format!("IMAP error: {e}"))?;
+            upsert_and_index_headers(&conn, &folder, &headers, &search_engine, &user_hash)
+                .map_err(|e| e.to_string())?;
+            db::folders::refresh_unread_count(&conn, &folder)
+                .map_err(|e| format!("Database error: {e}"))?;
+            tracing::info!(folder = %folder, fetched = headers.len(), "Background sync: stored batch");
+            event_bus.publish(&user_hash, MailEvent::FolderUpdated).await;
         }
 
         // Update folder status and unread count.
@@ -942,6 +957,36 @@ fn preview_content_type(content_type: &str, filename: Option<&str>, data: &[u8])
         "application/pdf".to_string()
     } else {
         content_type.to_string()
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::{SyncInFlight, missing_uids_newest_first, uid_set};
+
+    #[test]
+    fn compacts_uid_sets() {
+        assert_eq!(uid_set(&[7, 3, 2, 1, 9, 10]), "1:3,7,9:10");
+        assert_eq!(uid_set(&[5]), "5");
+    }
+
+    #[test]
+    fn missing_uids_include_gaps_and_come_newest_first() {
+        // Old UIDs 1..=24 cached, like a sync that stopped early.
+        let cached = (1..=24).collect();
+        let server: Vec<u32> = (1..=30).collect();
+        assert_eq!(missing_uids_newest_first(&server, &cached), vec![30, 29, 28, 27, 26, 25]);
+        let cached = [1, 2, 30].into_iter().collect();
+        assert_eq!(missing_uids_newest_first(&[1, 2, 3, 4, 30], &cached), vec![4, 3]);
+    }
+
+    #[test]
+    fn one_background_sync_per_folder() {
+        let first = SyncInFlight::claim("sync-test-user", "INBOX").unwrap();
+        assert!(SyncInFlight::claim("sync-test-user", "INBOX").is_none());
+        assert!(SyncInFlight::claim("sync-test-user", "Sent").is_some());
+        drop(first);
+        assert!(SyncInFlight::claim("sync-test-user", "INBOX").is_some());
     }
 }
 

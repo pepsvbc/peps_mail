@@ -1425,7 +1425,8 @@ fn is_parse_error(e: &async_imap::error::Error) -> bool {
 }
 
 /// Fetch headers so that one message the parser rejects cannot block the rest
-/// of the folder: batches, then single messages, then raw headers only.
+/// of the folder: batches with ENVELOPE and BODYSTRUCTURE, and raw header
+/// fields for any batch the parser rejects.
 async fn fetch_headers_resilient(
     creds: &ImapCredentials,
     folder: &str,
@@ -1452,18 +1453,18 @@ async fn fetch_headers_resilient(
             Err(e) if is_parse_error(&e) => session = select_folder(creds, folder).await?,
             Err(e) => return Err(map_imap_error(e)),
         }
-        for &uid in chunk {
-            let uid_str = uid.to_string();
-            match collect_fetches(&mut session, &uid_str, HEADER_QUERY).await {
-                Ok(fetches) => {
-                    headers.extend(fetches.iter().filter_map(|f| header_from_fetch(f, folder)));
-                    continue;
-                }
-                Err(e) if is_parse_error(&e) => session = select_folder(creds, folder).await?,
-                Err(e) => return Err(map_imap_error(e)),
+        // One reconnect per failing batch: its raw header fields parse reliably.
+        tracing::warn!(folder = %folder, uids = %set, "Header fetch: using raw headers for a batch with an unparsable message");
+        match collect_fetches(&mut session, &set, RAW_HEADER_QUERY).await {
+            Ok(fetches) => {
+                headers.extend(fetches.iter().filter_map(header_from_raw_fetch));
+                continue;
             }
-            tracing::warn!(uid, folder = %folder, "Header fetch: using raw headers for an unparsable message");
-            match collect_fetches(&mut session, &uid_str, RAW_HEADER_QUERY).await {
+            Err(e) if is_parse_error(&e) => session = select_folder(creds, folder).await?,
+            Err(e) => return Err(map_imap_error(e)),
+        }
+        for &uid in chunk {
+            match collect_fetches(&mut session, &uid.to_string(), RAW_HEADER_QUERY).await {
                 Ok(fetches) => headers.extend(fetches.iter().filter_map(header_from_raw_fetch)),
                 Err(e) if is_parse_error(&e) => {
                     tracing::warn!(uid, folder = %folder, error = %e, "Header fetch: skipping unreadable message");
@@ -1690,7 +1691,11 @@ mod tests {
                 return format!("* {uid} FETCH (UID {uid})\r\n");
             }
             if query.starts_with("(UID FLAGS RFC822.SIZE") {
-                let raw = "From: Mailer <mailer@example.com>\r\nSubject: Delivery Status Notification\r\nDate: Mon, 30 Jun 2025 01:47:44 -0700\r\nMessage-ID: <dsn@example.com>\r\nContent-Type: multipart/report; report-type=delivery-status\r\n\r\n";
+                let raw = if uid == 2 {
+                    "From: Mailer <mailer@example.com>\r\nSubject: Delivery Status Notification\r\nDate: Mon, 30 Jun 2025 01:47:44 -0700\r\nMessage-ID: <dsn@example.com>\r\nContent-Type: multipart/report; report-type=delivery-status\r\n\r\n".to_string()
+                } else {
+                    format!("From: A <a@example.com>\r\nCc: françois@example.ch\r\nSubject: Subject {uid}\r\nDate: Mon, 30 Jun 2025 11:01:17 +0200\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n")
+                };
                 return format!(
                     "* {uid} FETCH (UID {uid} FLAGS (\\Seen) RFC822.SIZE 200 BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] {{{}}}\r\n{raw})\r\n",
                     raw.len()
@@ -1775,8 +1780,13 @@ mod tests {
         assert_eq!(dsn.date.as_deref(), Some("Mon, 30 Jun 2025 01:47:44 -0700"));
         assert!(dsn.flags.iter().any(|f| f.contains("Seen")), "{:?}", dsn.flags);
 
+        assert!(first.has_attachments, "Content-Type is the fallback attachment hint");
+        assert!(!dsn.has_attachments);
+
+        // One retry for the failing batch, not one per message.
         let seen = recorded(&commands);
-        assert!(seen.iter().any(|c| c.starts_with("UID FETCH 2 (UID FLAGS RFC822.SIZE")), "{seen:?}");
+        assert!(seen.iter().any(|c| c.starts_with("UID FETCH 1,2,3 (UID FLAGS RFC822.SIZE")), "{seen:?}");
+        assert_eq!(seen.iter().filter(|c| *c == "LOGIN \"test@example.com\" \"test\"").count(), 3, "{seen:?}");
         task.abort();
     }
 
