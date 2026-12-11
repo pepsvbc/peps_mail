@@ -7,7 +7,7 @@ use dashmap::DashMap;
 use futures::StreamExt;
 use tokio::sync::Semaphore;
 
-use super::connection::{escape_quoted, map_imap_error, quote_mailbox, validate_mailbox};
+use super::connection::{map_imap_error, validate_mailbox};
 use super::parse::{
     decode_rfc2047, flag_to_string, has_attachments, imap_address_to_email, name_attribute_to_string,
 };
@@ -704,164 +704,28 @@ impl Ops {
         folder: &str,
         uid_range: &str,
     ) -> Result<Vec<ImapMessageHeader>, ImapError> {
-        let mut session = connect(creds).await?;
-
-        session
-            .select(folder)
-            .await
-            .map_err(|e| match &e {
-                async_imap::error::Error::No(msg)
-                    if msg.to_lowercase().contains("not found")
-                        || msg.to_lowercase().contains("doesn't exist")
-                        || msg.to_lowercase().contains("does not exist")
-                        || msg.to_lowercase().contains("no such") =>
-                {
-                    ImapError::FolderNotFound(folder.to_string())
-                }
-                _ => map_imap_error(e),
-            })?;
-
-        let headers = {
-            // Fetch ENVELOPE, FLAGS, BODYSTRUCTURE, RFC822.SIZE, and threading headers.
-            // We only fetch Message-ID, In-Reply-To, and References (a few bytes per message)
-            // rather than full raw headers, to keep bulk syncs lightweight.
-            let mut fetch_stream = session
-                .uid_fetch(
-                    uid_range,
-                    "(UID ENVELOPE FLAGS BODYSTRUCTURE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (Message-ID In-Reply-To References Content-Class x-ms-exchange-generated-message-class)])",
-                )
-                .await
-                .map_err(map_imap_error)?;
-
-            let mut fetches = Vec::new();
-            while let Some(result) = fetch_stream.next().await {
-                fetches.push(result.map_err(map_imap_error)?);
+        let mut session = select_folder(creds, folder).await?;
+        match collect_fetches(&mut session, uid_range, HEADER_QUERY).await {
+            Ok(fetches) => {
+                let _ = session.logout().await;
+                Ok(fetches
+                    .iter()
+                    .filter_map(|fetch| header_from_fetch(fetch, folder))
+                    .collect())
             }
-
-            let mut headers = Vec::with_capacity(fetches.len());
-            for fetch in &fetches {
-                let uid = match fetch.uid {
-                    Some(u) => u,
-                    None => continue,
-                };
-
-                // Parse threading headers from the small HEADER.FIELDS response.
-                let raw_header_bytes = fetch.header();
-                let parsed_threading = raw_header_bytes.and_then(|raw| {
-                    mail_parser::MessageParser::default().parse(raw)
-                });
-
-                let (subject, from, to, cc, date) = if let Some(env) = fetch.envelope() {
-                    let subject = env
-                        .subject
-                        .as_ref()
-                        .and_then(|b| std::str::from_utf8(b).ok())
-                        .map(decode_rfc2047);
-
-                    let from: Vec<EmailAddress> = env
-                        .from
-                        .as_ref()
-                        .map(|addrs| addrs.iter().map(imap_address_to_email).collect())
-                        .unwrap_or_default();
-
-                    let to: Vec<EmailAddress> = env
-                        .to
-                        .as_ref()
-                        .map(|addrs| addrs.iter().map(imap_address_to_email).collect())
-                        .unwrap_or_default();
-
-                    let cc: Vec<EmailAddress> = env
-                        .cc
-                        .as_ref()
-                        .map(|addrs| addrs.iter().map(imap_address_to_email).collect())
-                        .unwrap_or_default();
-
-                    let date = env
-                        .date
-                        .as_ref()
-                        .and_then(|b| std::str::from_utf8(b).ok())
-                        .map(|s| s.to_string());
-
-                    (subject, from, to, cc, date)
-                } else {
-                    // No envelope — we can't fill subject/from/to/date from the
-                    // small threading-only header fetch, so leave them empty.
-                    // They'll be populated when the user opens the message body.
-                    tracing::warn!(
-                        uid = uid,
-                        folder = %folder,
-                        "ENVELOPE missing for message, headers will be empty until body is fetched"
-                    );
-                    (None, vec![], vec![], vec![], None)
-                };
-
-                // Extract threading headers from the small HEADER.FIELDS response.
-                let message_id = parsed_threading.as_ref().and_then(|p| {
-                    p.message_id().map(|s| format!("<{s}>"))
-                });
-                let in_reply_to = parsed_threading.as_ref().and_then(|p| {
-                    let val = p.in_reply_to();
-                    val.as_text().map(|s| format!("<{s}>"))
-                });
-                let references = parsed_threading.as_ref().and_then(|p| {
-                    let val = p.references();
-                    val.as_text_list()
-                        .map(|list| list.iter().map(|s| format!("<{s}>")).collect::<Vec<_>>().join(" "))
-                        .or_else(|| val.as_text().map(|s| format!("<{s}>")))
-                });
-
-                // Detect Outlook/Exchange reaction emails from headers.
-                let reaction = raw_header_bytes.and_then(|raw| {
-                    let header_str = std::str::from_utf8(raw).ok()?;
-                    let lower = header_str.to_lowercase();
-                    let is_reaction = lower.contains("content-class: activitynotification")
-                        || lower.contains("urn:content-class:reaction");
-                    if !is_reaction {
-                        return None;
-                    }
-                    let subj = subject.as_deref().unwrap_or("").to_lowercase();
-                    let emoji = match subj.trim() {
-                        s if s.contains("like") => "\u{1f44d}",
-                        s if s.contains("heart") || s.contains("love") => "\u{2764}\u{fe0f}",
-                        s if s.contains("laugh") => "\u{1f604}",
-                        s if s.contains("surprised") || s.contains("wow") => "\u{1f62e}",
-                        s if s.contains("sad") => "\u{1f622}",
-                        s if s.contains("angry") => "\u{1f620}",
-                        _ => "\u{1f44d}",
-                    };
-                    Some(emoji.to_string())
-                });
-
-                let flags: Vec<String> = fetch.flags().map(|f| flag_to_string(&f)).collect();
-
-                let has_attach = fetch
-                    .bodystructure()
-                    .map(|bs| has_attachments(bs))
-                    .unwrap_or(false);
-
-                let size = fetch.size.unwrap_or(0);
-
-                headers.push(ImapMessageHeader {
-                    uid,
-                    subject,
-                    from,
-                    to,
-                    date,
-                    flags,
-                    has_attachments: has_attach,
-                    size,
-                    message_id,
-                    in_reply_to,
-                    references,
-                    cc,
-                    reaction,
-                });
+            Err(e) if is_parse_error(&e) => {
+                // The response stream cannot resume after a parse error.
+                drop(session);
+                tracing::warn!(
+                    folder = %folder,
+                    uid_range = %uid_range,
+                    error = %e,
+                    "Header fetch: unparsable server response, isolating the message"
+                );
+                fetch_headers_resilient(creds, folder, uid_range).await
             }
-            headers
-        };
-
-        let _ = session.logout().await;
-        Ok(headers)
+            Err(e) => Err(map_imap_error(e)),
+        }
     }
 
     async fn fetch_body(
@@ -1138,9 +1002,9 @@ impl Ops {
                     let _ = session.logout().await;
                     return Err(e);
                 }
-                // async-imap sends the UID COPY mailbox verbatim: quote it.
+                // async-imap quotes and escapes the mailbox name itself.
                 session
-                    .uid_copy(&uid_str, quote_mailbox(to_folder)?)
+                    .uid_copy(&uid_str, to_folder)
                     .await
                     .map_err(map_imap_error)?;
 
@@ -1230,10 +1094,10 @@ impl Ops {
         } else {
             Some(format!("({})", flags_str.join(" ")))
         };
-        // async-imap wraps the APPEND mailbox in quotes without escaping it.
+        // async-imap quotes and escapes the APPEND mailbox name itself.
         session
             .append(
-                escape_quoted(folder),
+                folder,
                 flags_joined.as_deref(),
                 None,
                 message_bytes,
@@ -1430,15 +1294,11 @@ impl Ops {
         let read_result = tokio::time::timeout(
             std::time::Duration::from_secs(15),
             async {
-                while let Some(resp) = session.read_response().await {
-                    let resp = match resp {
-                        Ok(r) => r,
-                        Err(_) => break,
-                    };
+                while let Ok(Some(resp)) = session.read_response().await {
                     match resp.parsed() {
                         async_imap::imap_proto::Response::Quota(q) => {
                             for resource in &q.resources {
-                                if matches!(resource.name, async_imap::imap_proto::types::QuotaResourceName::Storage) {
+                                if matches!(resource.name, async_imap::imap_proto::rfc2087::QuotaResourceName::Storage) {
                                     quota_result = Some(MailboxQuota {
                                         usage_bytes: resource.usage * 1024,
                                         limit_bytes: resource.limit * 1024,
@@ -1507,6 +1367,239 @@ impl Ops {
         let _ = session.logout().await;
         Ok(total)
     }
+}
+
+// ---- Header fetching ----------------------------------------------------------
+
+/// ENVELOPE, FLAGS, BODYSTRUCTURE, RFC822.SIZE and the few raw headers needed
+/// for threading and reactions, to keep bulk syncs lightweight.
+const HEADER_QUERY: &str = "(UID ENVELOPE FLAGS BODYSTRUCTURE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (Message-ID In-Reply-To References Content-Class x-ms-exchange-generated-message-class)])";
+
+/// Raw header fields only. The server returns them as a literal, which the IMAP
+/// parser always accepts, unlike some ENVELOPE or BODYSTRUCTURE responses
+/// (e.g. a `message/global` part, described like `message/rfc822`).
+const RAW_HEADER_QUERY: &str = "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (From To Cc Subject Date Message-ID In-Reply-To References Content-Type Content-Class x-ms-exchange-generated-message-class)])";
+
+/// Messages per FETCH when isolating an unparsable message.
+const RESILIENT_CHUNK: usize = 50;
+
+async fn select_folder(
+    creds: &ImapCredentials,
+    folder: &str,
+) -> Result<async_imap::Session<super::connection::ImapStream>, ImapError> {
+    let mut session = connect(creds).await?;
+    session.select(folder).await.map_err(|e| match &e {
+        async_imap::error::Error::No(msg)
+            if msg.to_lowercase().contains("not found")
+                || msg.to_lowercase().contains("doesn't exist")
+                || msg.to_lowercase().contains("does not exist")
+                || msg.to_lowercase().contains("no such") =>
+        {
+            ImapError::FolderNotFound(folder.to_string())
+        }
+        _ => map_imap_error(e),
+    })?;
+    Ok(session)
+}
+
+async fn collect_fetches(
+    session: &mut async_imap::Session<super::connection::ImapStream>,
+    uids: &str,
+    query: &str,
+) -> Result<Vec<async_imap::types::Fetch>, async_imap::error::Error> {
+    let mut stream = session.uid_fetch(uids, query).await?;
+    let mut fetches = Vec::new();
+    while let Some(fetch) = stream.next().await {
+        fetches.push(fetch?);
+    }
+    Ok(fetches)
+}
+
+/// A server response the IMAP parser rejected. The session cannot be reused.
+fn is_parse_error(e: &async_imap::error::Error) -> bool {
+    match e {
+        async_imap::error::Error::Parse(_) => true,
+        async_imap::error::Error::Io(io) => io.to_string().contains("during parsing of"),
+        _ => false,
+    }
+}
+
+/// Fetch headers so that one message the parser rejects cannot block the rest
+/// of the folder: batches, then single messages, then raw headers only.
+async fn fetch_headers_resilient(
+    creds: &ImapCredentials,
+    folder: &str,
+    uid_range: &str,
+) -> Result<Vec<ImapMessageHeader>, ImapError> {
+    let mut session = select_folder(creds, folder).await?;
+    let mut uids: Vec<u32> = collect_fetches(&mut session, uid_range, "(UID)")
+        .await
+        .map_err(map_imap_error)?
+        .iter()
+        .filter_map(|fetch| fetch.uid)
+        .collect();
+    uids.sort_unstable();
+    uids.dedup();
+
+    let mut headers = Vec::with_capacity(uids.len());
+    for chunk in uids.chunks(RESILIENT_CHUNK) {
+        let set = chunk.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        match collect_fetches(&mut session, &set, HEADER_QUERY).await {
+            Ok(fetches) => {
+                headers.extend(fetches.iter().filter_map(|f| header_from_fetch(f, folder)));
+                continue;
+            }
+            Err(e) if is_parse_error(&e) => session = select_folder(creds, folder).await?,
+            Err(e) => return Err(map_imap_error(e)),
+        }
+        for &uid in chunk {
+            let uid_str = uid.to_string();
+            match collect_fetches(&mut session, &uid_str, HEADER_QUERY).await {
+                Ok(fetches) => {
+                    headers.extend(fetches.iter().filter_map(|f| header_from_fetch(f, folder)));
+                    continue;
+                }
+                Err(e) if is_parse_error(&e) => session = select_folder(creds, folder).await?,
+                Err(e) => return Err(map_imap_error(e)),
+            }
+            tracing::warn!(uid, folder = %folder, "Header fetch: using raw headers for an unparsable message");
+            match collect_fetches(&mut session, &uid_str, RAW_HEADER_QUERY).await {
+                Ok(fetches) => headers.extend(fetches.iter().filter_map(header_from_raw_fetch)),
+                Err(e) if is_parse_error(&e) => {
+                    tracing::warn!(uid, folder = %folder, error = %e, "Header fetch: skipping unreadable message");
+                    session = select_folder(creds, folder).await?;
+                }
+                Err(e) => return Err(map_imap_error(e)),
+            }
+        }
+    }
+    let _ = session.logout().await;
+    Ok(headers)
+}
+
+fn header_from_fetch(fetch: &async_imap::types::Fetch, folder: &str) -> Option<ImapMessageHeader> {
+    let uid = fetch.uid?;
+    let (subject, from, to, cc, date) = if let Some(env) = fetch.envelope() {
+        let addresses = |list: &Option<Vec<async_imap::imap_proto::Address<'_>>>| -> Vec<EmailAddress> {
+            list.as_ref()
+                .map(|addrs| addrs.iter().map(imap_address_to_email).collect())
+                .unwrap_or_default()
+        };
+        let subject = env
+            .subject
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(decode_rfc2047);
+        let date = env
+            .date
+            .as_ref()
+            .and_then(|b| std::str::from_utf8(b).ok())
+            .map(|s| s.to_string());
+        (subject, addresses(&env.from), addresses(&env.to), addresses(&env.cc), date)
+    } else {
+        // No envelope — we can't fill subject/from/to/date from the
+        // small threading-only header fetch, so leave them empty.
+        // They'll be populated when the user opens the message body.
+        tracing::warn!(
+            uid = uid,
+            folder = %folder,
+            "ENVELOPE missing for message, headers will be empty until body is fetched"
+        );
+        (None, vec![], vec![], vec![], None)
+    };
+    let mut header = ImapMessageHeader {
+        uid,
+        subject,
+        from,
+        to,
+        date,
+        flags: fetch.flags().map(|f| flag_to_string(&f)).collect(),
+        has_attachments: fetch.bodystructure().map(has_attachments).unwrap_or(false),
+        size: fetch.size.unwrap_or(0),
+        message_id: None,
+        in_reply_to: None,
+        references: None,
+        cc,
+        reaction: None,
+    };
+    add_raw_header_details(&mut header, fetch.header());
+    Some(header)
+}
+
+/// Build a header from [`RAW_HEADER_QUERY`], without ENVELOPE or BODYSTRUCTURE.
+fn header_from_raw_fetch(fetch: &async_imap::types::Fetch) -> Option<ImapMessageHeader> {
+    let uid = fetch.uid?;
+    let raw = fetch.header();
+    let parsed = raw.and_then(|raw| mail_parser::MessageParser::default().parse(raw));
+    let addresses = |list: Option<&mail_parser::Address<'_>>| -> Vec<EmailAddress> {
+        list.map(|addrs| {
+            addrs
+                .iter()
+                .map(|addr| EmailAddress {
+                    name: addr.name().map(str::to_string),
+                    address: addr.address().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    };
+    let parsed = parsed.as_ref();
+    let mut header = ImapMessageHeader {
+        uid,
+        subject: parsed.and_then(|p| p.subject()).map(str::to_string),
+        from: addresses(parsed.and_then(|p| p.from())),
+        to: addresses(parsed.and_then(|p| p.to())),
+        date: parsed
+            .and_then(|p| p.header_raw("Date"))
+            .map(|d| d.trim().to_string()),
+        flags: fetch.flags().map(|f| flag_to_string(&f)).collect(),
+        // Without BODYSTRUCTURE, a mixed multipart is the best available hint.
+        has_attachments: parsed
+            .and_then(|p| p.header_raw("Content-Type"))
+            .is_some_and(|ct| ct.trim().to_ascii_lowercase().starts_with("multipart/mixed")),
+        size: fetch.size.unwrap_or(0),
+        message_id: None,
+        in_reply_to: None,
+        references: None,
+        cc: addresses(parsed.and_then(|p| p.cc())),
+        reaction: None,
+    };
+    add_raw_header_details(&mut header, raw);
+    Some(header)
+}
+
+/// Threading headers and Outlook/Exchange reactions, from raw header fields.
+fn add_raw_header_details(header: &mut ImapMessageHeader, raw: Option<&[u8]>) {
+    let parsed = raw.and_then(|raw| mail_parser::MessageParser::default().parse(raw));
+    if let Some(p) = parsed.as_ref() {
+        header.message_id = p.message_id().map(|s| format!("<{s}>"));
+        header.in_reply_to = p.in_reply_to().as_text().map(|s| format!("<{s}>"));
+        let references = p.references();
+        header.references = references
+            .as_text_list()
+            .map(|list| list.iter().map(|s| format!("<{s}>")).collect::<Vec<_>>().join(" "))
+            .or_else(|| references.as_text().map(|s| format!("<{s}>")));
+    }
+
+    header.reaction = raw.and_then(|raw| {
+        let lower = std::str::from_utf8(raw).ok()?.to_lowercase();
+        let is_reaction = lower.contains("content-class: activitynotification")
+            || lower.contains("urn:content-class:reaction");
+        if !is_reaction {
+            return None;
+        }
+        let subj = header.subject.as_deref().unwrap_or("").to_lowercase();
+        let emoji = match subj.trim() {
+            s if s.contains("like") => "\u{1f44d}",
+            s if s.contains("heart") || s.contains("love") => "\u{2764}\u{fe0f}",
+            s if s.contains("laugh") => "\u{1f604}",
+            s if s.contains("surprised") || s.contains("wow") => "\u{1f62e}",
+            s if s.contains("sad") => "\u{1f622}",
+            s if s.contains("angry") => "\u{1f620}",
+            _ => "\u{1f44d}",
+        };
+        Some(emoji.to_string())
+    });
 }
 
 #[cfg(test)]
@@ -1581,6 +1674,110 @@ mod tests {
             password: "test".into(),
         };
         (creds, commands, task)
+    }
+
+    /// Scripted server for header fetches: UID 2 has a `message/global` part
+    /// described like `message/rfc822`, which the IMAP parser rejects.
+    async fn header_server() -> (ImapCredentials, Commands, tokio::task::JoinHandle<()>) {
+        fn uids(set: &str) -> Vec<u32> {
+            if set.ends_with(":*") {
+                return vec![1, 2, 3];
+            }
+            set.split(',').map(|u| u.parse().unwrap()).collect()
+        }
+        fn reply(uid: u32, query: &str) -> String {
+            if query == "(UID)" {
+                return format!("* {uid} FETCH (UID {uid})\r\n");
+            }
+            if query.starts_with("(UID FLAGS RFC822.SIZE") {
+                let raw = "From: Mailer <mailer@example.com>\r\nSubject: Delivery Status Notification\r\nDate: Mon, 30 Jun 2025 01:47:44 -0700\r\nMessage-ID: <dsn@example.com>\r\nContent-Type: multipart/report; report-type=delivery-status\r\n\r\n";
+                return format!(
+                    "* {uid} FETCH (UID {uid} FLAGS (\\Seen) RFC822.SIZE 200 BODY[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE)] {{{}}}\r\n{raw})\r\n",
+                    raw.len()
+                );
+            }
+            let body = if uid == 2 {
+                "(\"message\" \"global\" NIL NIL NIL \"8bit\" 50 (\"Mon, 30 Jun 2025 10:47:31 +0200\" \"Inner\" NIL NIL NIL NIL NIL NIL NIL NIL) (\"text\" \"plain\" (\"charset\" \"UTF-8\") NIL NIL \"8bit\" 10 1 NIL NIL NIL NIL) 3 NIL NIL NIL NIL)"
+            } else {
+                "(\"text\" \"plain\" (\"charset\" \"UTF-8\") NIL NIL \"8bit\" 10 1 NIL NIL NIL NIL)"
+            };
+            format!(
+                "* {uid} FETCH (UID {uid} ENVELOPE (\"Mon, 30 Jun 2025 11:01:17 +0200\" \"Subject {uid}\" ((\"A\" NIL \"a\" \"example.com\")) NIL NIL NIL ((NIL NIL \"françois\" \"example.ch\")) NIL NIL \"<m{uid}@example.com>\") FLAGS () BODYSTRUCTURE {body} RFC822.SIZE 100)\r\n"
+            )
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let commands: Commands = Arc::new(Mutex::new(Vec::new()));
+        let shared = commands.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let commands = shared.clone();
+                tokio::spawn(async move {
+                    let (reader, mut writer) = stream.into_split();
+                    let mut reader = BufReader::new(reader);
+                    writer.write_all(b"* OK Test server ready\r\n").await.unwrap();
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).await.unwrap() == 0 {
+                            break;
+                        }
+                        let (tag, command) = line.trim_end().split_once(' ').unwrap();
+                        commands.lock().unwrap().push(command.to_string());
+                        let reply = if let Some(rest) = command.strip_prefix("UID FETCH ") {
+                            let (set, query) = rest.split_once(' ').unwrap();
+                            let mut out: String = uids(set).into_iter().map(|uid| reply(uid, query)).collect();
+                            out.push_str(&format!("{tag} OK Fetch completed\r\n"));
+                            out
+                        } else if command.starts_with("SELECT ") {
+                            format!("* 3 EXISTS\r\n* OK [UIDVALIDITY 42] Ok\r\n{tag} OK [READ-WRITE] Selected\r\n")
+                        } else if command == "LOGOUT" {
+                            format!("* BYE Closing\r\n{tag} OK Logout\r\n")
+                        } else {
+                            format!("{tag} OK Done\r\n")
+                        };
+                        if writer.write_all(reply.as_bytes()).await.is_err() || command == "LOGOUT" {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let creds = ImapCredentials {
+            host: "127.0.0.1".into(),
+            port,
+            tls: false,
+            email: "test@example.com".into(),
+            password: "test".into(),
+        };
+        (creds, commands, task)
+    }
+
+    #[tokio::test]
+    async fn unparsable_message_does_not_block_header_sync() {
+        let (creds, commands, task) = header_server().await;
+        let headers = RealImapClient
+            .fetch_headers(&creds, "INBOX", "1:*")
+            .await
+            .unwrap();
+        let mut uids: Vec<u32> = headers.iter().map(|h| h.uid).collect();
+        uids.sort_unstable();
+        assert_eq!(uids, vec![1, 2, 3]);
+
+        let first = headers.iter().find(|h| h.uid == 1).unwrap();
+        assert_eq!(first.subject.as_deref(), Some("Subject 1"));
+        assert_eq!(first.cc[0].address, "françois@example.ch");
+
+        let dsn = headers.iter().find(|h| h.uid == 2).unwrap();
+        assert_eq!(dsn.subject.as_deref(), Some("Delivery Status Notification"));
+        assert_eq!(dsn.from[0].address, "mailer@example.com");
+        assert_eq!(dsn.message_id.as_deref(), Some("<dsn@example.com>"));
+        assert_eq!(dsn.date.as_deref(), Some("Mon, 30 Jun 2025 01:47:44 -0700"));
+        assert!(dsn.flags.iter().any(|f| f.contains("Seen")), "{:?}", dsn.flags);
+
+        let seen = recorded(&commands);
+        assert!(seen.iter().any(|c| c.starts_with("UID FETCH 2 (UID FLAGS RFC822.SIZE")), "{seen:?}");
+        task.abort();
     }
 
     fn recorded(commands: &Commands) -> Vec<String> {

@@ -137,7 +137,7 @@ pub(crate) fn decode_charset(charset: &str, bytes: &[u8]) -> String {
 
 // ---- Helper: convert imap_proto::Address to EmailAddress ------------------
 
-pub(crate) fn imap_address_to_email(addr: &async_imap::imap_proto::types::Address<'_>) -> EmailAddress {
+pub(crate) fn imap_address_to_email(addr: &async_imap::imap_proto::Address<'_>) -> EmailAddress {
     let name = addr
         .name
         .as_ref()
@@ -166,8 +166,8 @@ pub(crate) fn imap_address_to_email(addr: &async_imap::imap_proto::types::Addres
 
 // ---- Helper: detect attachments from BODYSTRUCTURE -----------------------
 
-pub(crate) fn has_attachments(bs: &async_imap::imap_proto::types::BodyStructure<'_>) -> bool {
-    use async_imap::imap_proto::types::BodyStructure;
+pub(crate) fn has_attachments(bs: &async_imap::imap_proto::BodyStructure<'_>) -> bool {
+    use async_imap::imap_proto::BodyStructure;
     match bs {
         BodyStructure::Basic { common, .. } => {
             // Check for explicit "attachment" disposition.
@@ -189,5 +189,39 @@ pub(crate) fn has_attachments(bs: &async_imap::imap_proto::types::BodyStructure<
         }
         BodyStructure::Message { body, .. } => has_attachments(body),
         BodyStructure::Multipart { bodies, .. } => bodies.iter().any(has_attachments),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_imap::imap_proto::{AttributeValue, Response};
+
+    /// Some servers send raw UTF-8 inside quoted strings (e.g. an internationalized
+    /// local part such as `françois`). One such message used to abort the whole
+    /// folder sync because the IMAP parser only accepted 7-bit quoted strings.
+    #[test]
+    fn parses_fetch_with_utf8_quoted_address() {
+        let raw = "* 1 FETCH (UID 1 ENVELOPE (\"Mon, 30 Jun 2025 11:01:17 +0200\" \"Hello\" \
+            ((\"Peps\" NIL \"peps\" \"example.com\")) ((\"Peps\" NIL \"peps\" \"example.com\")) \
+            ((\"Peps\" NIL \"peps\" \"example.com\")) ((NIL NIL \"info\" \"example.ch\")) \
+            ((NIL NIL \"françois\" \"example.ch\")) NIL NIL \"<id@example.com>\") \
+            FLAGS (\\Seen) BODYSTRUCTURE (\"text\" \"plain\" (\"charset\" \"UTF-8\") NIL NIL \
+            \"8bit\" 10 1 NIL NIL NIL NIL) RFC822.SIZE 100)\r\n";
+
+        let (rest, response) = Response::parse(raw.as_bytes()).expect("FETCH parses");
+        assert!(rest.is_empty());
+        let Response::Fetch(_, attrs) = response else {
+            panic!("expected FETCH response");
+        };
+        let envelope = attrs
+            .iter()
+            .find_map(|a| match a {
+                AttributeValue::Envelope(env) => Some(env),
+                _ => None,
+            })
+            .expect("envelope present");
+        let cc = envelope.cc.as_ref().expect("cc present");
+        assert_eq!(imap_address_to_email(&cc[0]).address, "françois@example.ch");
     }
 }

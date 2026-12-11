@@ -1,4 +1,4 @@
-use async_imap::imap_proto::{Response, ResponseCode, Status, UidSetMember};
+use async_imap::imap_proto::{Response, ResponseCode, Status, rfc4315::UidSetMember};
 use futures::StreamExt;
 use tokio::io::AsyncWriteExt;
 
@@ -109,8 +109,11 @@ async fn append_with_uid(
         .await
         .map_err(map_imap_error)?;
     let mut sent = false;
-    while let Some(response) = session.read_response().await {
-        let response = response.map_err(|e| ImapError::ConnectionFailed(e.to_string()))?;
+    while let Some(response) = session
+        .read_response()
+        .await
+        .map_err(|e| ImapError::ConnectionFailed(e.to_string()))?
+    {
         match response.parsed() {
             Response::Continue { .. } if !sent => {
                 let stream = session.as_mut();
@@ -131,15 +134,14 @@ async fn append_with_uid(
             Response::Done {
                 tag: response_tag,
                 status,
-                code,
-                ..
+                outcome,
             } if response_tag == &tag => {
                 if *status != Status::Ok || !sent {
                     return Err(ImapError::ProtocolError(
                         "Server rejected draft APPEND".into(),
                     ));
                 }
-                return match code {
+                return match &outcome.code {
                     Some(ResponseCode::AppendUid(epoch, uids)) if *epoch == validity => {
                         match uids.as_slice() {
                             [UidSetMember::Uid(uid)] if *uid > 0 => Ok(Some(*uid)),
